@@ -1,392 +1,311 @@
 # WhatsApp gateway
 
-Sends WhatsApp messages for other apps through one linked WhatsApp account, using
-[whatsmeow](https://github.com/tulir/whatsmeow), and lets them read the account's chats and
-groups. One Go binary with an embedded admin page, plus a small Node service for voice calls.
-It runs as `whatsapp-gateway.service` at `https://msg.axiosiiitl.dev`, and also at
-`https://api.whatsapp.axiosiiitl.dev`, an older address.
+**One WhatsApp number, shared safely by all your apps and AI agents.**
 
-- **One key per app.** Each key can be limited to the addresses it's used from and to the
-  recipients it may message, and has its own hourly limits. Only a SHA-256 of each key is
-  stored, so a key is shown once, when it's made.
-- **Admin page** at `https://msg.axiosiiitl.dev/admin/` (the bare address opens it too): every key's log (time,
-  caller's address, recipient, result, the start of the text with digits hidden), the last
-  24 hours' counts, making, editing, disabling and deleting keys, and sending a message yourself
-  (logged as "admin page", within the gateway's limits). Signing in takes the
-  admin password and then a 6-digit code sent by WhatsApp to `ADMIN_PHONE`.
-- **Chats and groups** (since 1.1.0): the admin page's **Chats & groups** tab lists the recent
-  chats and every group the number is in, shows a chat's messages (and a group's members), and
-  sends to it. Apps can do the same with a key that has **Can read chats and groups** turned on,
-  which is off for every key unless an admin turns it on.
-- **Calls** (since 2026-12-13): WhatsApp voice calls from the same number, placed by
-  `whatsapp-calls.service`, a second linked device ([baileys-voip](https://www.npmjs.com/package/baileys-voip)).
-  From the admin page you can talk through the browser's microphone, have a message read out,
-  or just ring. Apps can call only with a key that has **Can make calls** turned on, which is
-  off for every key unless an admin turns it on.
-- **The original API still works** (`POST /api/sendText` with a `key` header), so older apps
-  need no change.
+A small self-hosted server that links to a WhatsApp account as a linked device and gives other
+software an HTTP API to **send messages**, **place voice calls** and **read chats and groups**.
+Each app gets its own API key, with its own limits and permissions, and an admin page shows
+everything that was sent, by whom.
 
-## For apps: sending a message
+**[Read the API docs →](https://msg.axiosiiitl.dev/docs)** &nbsp;·&nbsp;
+[Markdown for agents](https://msg.axiosiiitl.dev/llms.txt) &nbsp;·&nbsp;
+[OpenAPI](https://msg.axiosiiitl.dev/openapi.json) &nbsp;·&nbsp;
+[MCP server](#for-ai-agents)
 
 ```sh
 curl -X POST https://msg.axiosiiitl.dev/v1/messages \
-  -H "Authorization: Bearer wag_…" \
-  -H "Content-Type: application/json" \
-  -d '{"to": "919876543210", "text": "Your code is 123456"}'
+  -H "Authorization: Bearer $WA_GATEWAY_KEY" -H "Content-Type: application/json" \
+  -d '{"to": "919876543210", "text": "Your order has shipped 📦"}'
 ```
 
-`to` takes `919876543210`, `+91 98765 43210`, a 10-digit Indian number, or a chat ID
-(`…@s.whatsapp.net`, `…@c.us`, a group's `…@g.us`, or a `…@lid` ID from the chat list). The key
-can also go in an `X-API-Key` header.
+## Features
 
-Success: `200 {"ok": true, "id": 123, "message_id": "3EB0…", "to": "919876543210@s.whatsapp.net"}`.
-Failure: `{"ok": false, "error": "…", "code": "…"}` with
+- **Messages** to people and groups, from your own number: sign-in codes, alerts, notifications.
+- **Voice calls** that ring someone and read a message out loud (ElevenLabs or a local voice),
+  or just ring. Good for alerts that mustn't be missed. From the admin page, you can also talk
+  through your browser's microphone.
+- **Chats and groups**: list the groups the number is in and their members, list recent chats,
+  read their messages, and poll for new ones.
+- **One key per app**, each limited to the addresses it's used from and the recipients it may
+  reach, with its own hourly limits. Calls and chat reading are off unless you turn them on.
+  Only a hash of each key is stored.
+- **Gateway-wide limits**, so a buggy or leaked key can't get the number banned for spam.
+- **An admin page** with every key's log, key management, sending, chats, calls, and the
+  sign-in activity. Signing in takes a password and a code sent to you on WhatsApp.
+- **Public docs** for app developers and AI agents, served by the gateway itself, as a page,
+  as Markdown (`/llms.txt`) and as OpenAPI, with your address and limits filled in.
+- **An MCP server**, so agents such as Claude can message, call and read chats as tools.
+- **Small and locked down**: one Go binary (with the admin page built in) behind nginx on a Unix
+  socket, a tight systemd sandbox, SQLite. It runs in about 10 MB of memory.
 
-| HTTP | `code`                                   | Meaning                                              |
-| ---- | ---------------------------------------- | ---------------------------------------------------- |
-| 400  | `bad_request`, `bad_recipient`, `text_too_long` | Fix the request                               |
-| 401  | `unauthorized`                           | No key, or an unknown or deleted one                 |
-| 403  | `key_disabled`, `address_not_allowed`, `recipient_not_allowed` | The key may not do this     |
-| 429  | `rate_limited`, `locked_out`             | A limit is used up; or 20 wrong keys from this address in 15 minutes locked it out for 15 minutes |
-| 502  | `send_failed`                            | WhatsApp refused or failed                           |
-| 503  | `whatsapp_unavailable`                   | The gateway isn't connected to WhatsApp              |
+## How it works
 
-`GET /v1/status` (with a key) answers `{"ok": true, "connected": true}`. `GET /health`
-needs no key: `{"status": "ok", "whatsapp": "connected"}`.
+```mermaid
+flowchart LR
+  apps["Apps, scripts and CI"] -- "API key" --> nginx
+  agents["AI agents (MCP)"] -- "API key" --> nginx
+  admin["You, on the admin page"] -- "password + WhatsApp code" --> nginx
+  nginx -- "Unix socket" --> gw["whatsapp-gateway<br/>(Go, whatsmeow)"]
+  gw -- "messages, chats, groups" --> wa(("WhatsApp"))
+  gw -- "Unix socket" --> calls["whatsapp-calls<br/>(Node, Baileys + baileys-voip)"]
+  calls -- "voice calls" --> wa
+  gw --- db[("gateway.db: keys, log, chats")]
+```
 
-The original API: `POST /api/sendText`, header `key: <key>`, body
-`{"chatId": "919876543210@c.us", "text": "…"}`, answering `{"success": "true", "messageId": "…"}`
-or `{"error": "…"}`; and `GET /api/isConnected` → `{"connected": true}`. Any key works with
-both APIs.
+- **whatsapp-gateway** is the server: the API, the limits, the log and the admin page. It's
+  linked to the number with [whatsmeow](https://github.com/tulir/whatsmeow).
+- **whatsapp-calls** places calls. whatsmeow can't make calls, so a small Node service on
+  [Baileys](https://github.com/WhiskeySockets/Baileys) and
+  [baileys-voip](https://www.npmjs.com/package/baileys-voip) is linked to the same number as a
+  second linked device. Only the gateway talks to it, so every call goes through the gateway's
+  keys, limits and log, and messages keep working if it's ever unlinked.
 
-Keep keys in the app's server-side secrets, never in a browser or mobile app.
+## The API at a glance
 
-## For apps: chats and groups
+Send the key as `Authorization: Bearer wag_…`. `to` is a phone number with its country code, or
+a chat ID such as a group's `…@g.us`.
 
-Only with a key that has **Can read chats and groups** on (admin page → API keys → Edit, or
-`wa-gateway keys create --chats`). A key limited to some recipients sees and reads only those
-chats. To write to a group, or to any chat, send a message as above with the chat's `id` as `to`.
+| Request | Does | Needs |
+| --- | --- | --- |
+| `GET /health` | Is the gateway up and connected to WhatsApp? | nothing |
+| `GET /v1/status` | The same, checking your key | a key |
+| `POST /v1/messages` | Send a text to a person or a group | a key |
+| `POST /v1/calls` | Ring someone, and read a text out when they answer | *Can make calls* |
+| `GET /v1/calls/{id}` | Answered, unanswered or failed? | *Can make calls* |
+| `GET /v1/groups`, `GET /v1/groups/{id}` | The number's groups, and a group's members | *Can read chats and groups* |
+| `GET /v1/chats`, `GET /v1/chats/{id}/messages` | Recent chats, and a chat's messages | *Can read chats and groups* |
+| `POST /api/sendText`, `GET /api/isConnected` | The original API, kept for older apps | a key |
+
+Every refusal is JSON with a `code` (`rate_limited`, `recipient_not_allowed`, …). The
+[full reference](docs/api.md), with errors, limits and examples in curl, TypeScript, Python, Go,
+GitHub Actions and no-code tools, is what the gateway serves at `/docs`.
+
+WhatsApp gives a linked device no chat history, so the gateway keeps the messages it sees from
+the day it starts (30 days by default), and reading chats only shows those. Messages the gateway
+itself sent are kept with their digits hidden, so a key that reads chats can't read back other
+apps' sign-in codes.
+
+## For AI agents
+
+[`integrations/hermes/whatsapp_gateway_mcp.py`](integrations/hermes/whatsapp_gateway_mcp.py) is
+an MCP server: one Python file, standard library only, over stdio. It gives an agent the tools
+`send_message`, `call`, `call_status`, `gateway_status`, `list_groups`, `get_group`,
+`list_chats` and `read_messages`, with the agent's own key from `WA_GATEWAY_KEY` (or a file
+named by `WA_GATEWAY_KEY_FILE`). The gateway serves it at `/docs/whatsapp_gateway_mcp.py`.
 
 ```sh
-curl https://msg.axiosiiitl.dev/v1/groups -H "Authorization: Bearer wag_…"
-# {"ok": true, "groups": [{"id": "120363…@g.us", "name": "Team", "participants": 12, "can_send": true, …}]}
-
-curl -X POST https://msg.axiosiiitl.dev/v1/messages \
-  -H "Authorization: Bearer wag_…" -H "Content-Type: application/json" \
-  -d '{"to": "120363…@g.us", "text": "Deploy finished"}'
-
-curl "https://msg.axiosiiitl.dev/v1/chats/120363…@g.us/messages?limit=20" -H "Authorization: Bearer wag_…"
-# {"ok": true, "chat": {…}, "messages": [{"id": 812, "ts": 1765000000000, "from_me": false,
-#   "sender_name": "Asha", "kind": "text", "text": "On my way", …}], "has_more": true}
+curl -fsSL https://msg.axiosiiitl.dev/docs/whatsapp_gateway_mcp.py -o ~/whatsapp_gateway_mcp.py
+claude mcp add --transport stdio --env WA_GATEWAY_KEY=wag_… whatsapp -- python3 ~/whatsapp_gateway_mcp.py
 ```
 
-| Request | Answers |
+Give an agent a key limited to the people and groups it should reach. Agents that read docs
+can start from `/llms.txt`.
+
+## The admin page
+
+At `/admin/` (the bare address opens it too). Signing in takes the admin password, then a
+6-digit code sent by WhatsApp to `ADMIN_PHONE`.
+
+| Tab | |
 | --- | --- |
-| `GET /v1/groups` | Every group the number is in: `id`, `name`, `topic`, `participants`, `is_admin`, `announce_only`, `can_send` (false where only admins write, unless the number is one, and for a community itself), `community`, and the last message kept (`last_ts`, `last_text`, `last_sender`). |
-| `GET /v1/groups/{id}` | One group, with `members` (`id`, `number`, `name`, `admin`). |
-| `GET /v1/chats` | Chats with messages kept, most recent first: `id` (use it as `to`), `name`, `type` (`person` or `group`), `number`, `last_ts`, `last_text`, `last_from_me`, `last_sender`. `?type=person\|group`, `?q=` part of a name or number, `?limit=` (50, up to 500). |
-| `GET /v1/chats/{id}/messages` | Messages, oldest first: `id` (the cursor), `message_id`, `ts` (Unix ms), `from_me`, `sender`, `sender_name`, `kind` (`text`, `image`, `video`, `gif`, `audio`, `voice`, `document`, `sticker`, `location`, `contact`, `poll`, `event`, `invite`, `other`), `text` (or the caption), `media` (a file name, a length, coordinates), `quote` (what it replies to), `via`, `edited`, `deleted`; and `has_more`. `?limit=` (50, up to 200), `?before=<id>` for older ones, `?after=<id>` for those stored since (to poll for new ones). `{id}` takes a number too. |
+| **API keys** | Create, edit, disable and delete keys: addresses, recipients, hourly limits, calls, chat reading. A new key is shown once. |
+| **Chats & groups** | Recent chats and every group, a chat's messages, a group's members, sending to any chat, and asking the phone for older messages. |
+| **Send a message** | Send from the number yourself, within the gateway's limits. |
+| **Calls** | Link the calling device, choose the voice, and place calls: talk through the microphone, have a message read out, or just ring. |
+| **Logs** | Every request by every key: time, address, recipient, result, and the start of the text with digits hidden. |
+| **Admin activity** | Sign-ins, failures, lockouts, key changes and password changes. |
+| **How apps call it** | Examples with this gateway's address, and links to the public docs. |
 
-Refusals are as for messages, plus 403 `chats_not_allowed` (reading is off for the key), 404
-`not_found` (no such group, or the number isn't in it) and 502 `whatsapp_failed`. Reads are
-logged (kind "read"), once per key and chat every 10 minutes.
+**Change password** (top right) changes the admin password: it asks for the current one, signs
+every other browser out and tells `ADMIN_PHONE` on WhatsApp. On the server,
+`sudo wa-gateway password` does the same, also when the password is forgotten.
 
-**What's kept.** WhatsApp gives a linked device no chat history of its own, so the gateway
-keeps the messages it sees from when it starts running 1.1.0: what people write in its chats
-and groups, what's sent from the phone, and what apps send through the gateway. It keeps them
-`CHAT_RETENTION_DAYS` (30) days. Messages the gateway sent are kept with every run of 3 or more
-digits hidden, as in the log, so a key that reads chats can't read back the codes other apps
-send. Photos, voice notes and files aren't downloaded: a message says what it was. Status
-updates and channels aren't kept. On the admin page, **Ask the phone for older messages** asks
-the phone (if it's online) for the 50 messages before the oldest one kept in a chat.
+## Self-hosting
 
-### TypeScript
+### Requirements
 
-A small client for Node 18+, Deno or Bun (it uses `fetch`), with examples; the admin page's
-**How apps call it** tab has the same, with a copy button.
+- Linux with systemd, and nginx (or another reverse proxy) with TLS.
+- Go 1.26 or newer to build, at `/usr/local/go` (where `deploy/install.sh` looks for it).
+- For calls only: Node.js 20 or newer at `/usr/local/bin/node` (as in the calls service's unit),
+  `ffmpeg`, and `espeak-ng` for the local voice.
+- A WhatsApp account to link (a number of its own is best: the gateway sends as it).
 
-```ts
-// whatsapp-gateway.ts: a small client for the WhatsApp gateway (Node 18+, Deno or Bun).
-// Keep the key on your server (an environment variable), never in a browser or an app.
-const BASE = "https://msg.axiosiiitl.dev";
-const KEY = process.env.WA_GATEWAY_KEY!; // wag_…, from the admin page's API keys tab
-
-export interface Chat {
-  id: string; // use it as `to`: "919876543210@s.whatsapp.net", "120363…@g.us" or "…@lid"
-  name: string;
-  type: "person" | "group";
-  number?: string;
-  last_ts: number; // Unix ms
-  last_text: string;
-  last_from_me: boolean;
-  last_sender: string;
-}
-
-export interface Group {
-  id: string;
-  name: string;
-  topic: string;
-  participants: number;
-  is_admin: boolean;
-  announce_only: boolean; // only admins may write
-  can_send: boolean;
-  community: boolean;
-  last_ts: number;
-  last_text: string;
-  members?: { id: string; number?: string; name: string; admin: boolean }[];
-}
-
-export interface Message {
-  id: number; // the cursor for `before` and `after`
-  message_id: string;
-  chat: string;
-  ts: number; // Unix ms
-  from_me: boolean;
-  sender: string;
-  sender_name: string;
-  kind: "text" | "image" | "video" | "gif" | "audio" | "voice" | "document" | "sticker"
-    | "location" | "contact" | "poll" | "event" | "invite" | "other";
-  text: string; // the text, or a photo's caption
-  media: string; // a file name, a length, coordinates
-  quote: string; // the start of the message it replies to
-  via: string; // set when the gateway sent it (digits are hidden then)
-  edited: boolean;
-  deleted: boolean;
-}
-
-export class GatewayError extends Error {
-  status: number;
-  code: string;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-async function wa<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(BASE + path, {
-    ...init,
-    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", ...init.headers },
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.ok === false) throw new GatewayError(res.status, body.code ?? "http_" + res.status, body.error ?? res.statusText);
-  return body as T;
-}
-
-const query = (params: Record<string, string | number | undefined>) =>
-  new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString();
-
-/** Sends a text to a number ("919876543210"), a group ("120363…@g.us") or any chat's id. */
-export const sendMessage = (to: string, text: string) =>
-  wa<{ ok: true; id: number; message_id: string; to: string }>("/v1/messages", {
-    method: "POST",
-    body: JSON.stringify({ to, text }),
-  });
-
-/** Every group the gateway's number is in. */
-export const listGroups = () => wa<{ groups: Group[] }>("/v1/groups").then((r) => r.groups);
-
-/** One group, with its members. */
-export const getGroup = (id: string) =>
-  wa<{ group: Group }>(`/v1/groups/${encodeURIComponent(id)}`).then((r) => r.group);
-
-/** Chats with messages kept, the most recent first. */
-export const listChats = (opts: { type?: "person" | "group"; q?: string; limit?: number } = {}) =>
-  wa<{ chats: Chat[] }>("/v1/chats?" + query(opts)).then((r) => r.chats);
-
-/** A chat's messages, oldest first: the newest ones, or `before` / `after` a message's id. */
-export const readMessages = (chat: string, opts: { limit?: number; before?: number; after?: number } = {}) =>
-  wa<{ chat: Chat; messages: Message[]; has_more: boolean }>(
-    `/v1/chats/${encodeURIComponent(chat)}/messages?${query(opts)}`,
-  );
-
-// ---- Examples ----
-
-// Send to a group, found by its name.
-const groups = await listGroups();
-const team = groups.find((g) => g.name === "Team");
-if (!team) throw new Error("not in a group called Team");
-if (team.can_send) await sendMessage(team.id, "Deploy finished ✅");
-
-// Read its last 20 messages.
-const { messages } = await readMessages(team.id, { limit: 20 });
-for (const m of messages) {
-  const who = m.from_me ? "me" : m.sender_name || m.sender;
-  console.log(new Date(m.ts).toLocaleString(), who + ":", m.text || `[${m.kind}] ${m.media}`);
-}
-
-// The 10 most recent chats with people.
-for (const c of await listChats({ type: "person", limit: 10 })) {
-  console.log(c.name || c.number, "·", c.last_text);
-}
-
-// Watch the group for new messages, and answer "ping".
-let after = messages.at(-1)?.id ?? 0;
-setInterval(async () => {
-  const r = await readMessages(team.id, { after });
-  for (const m of r.messages) {
-    after = Math.max(after, m.id);
-    if (!m.from_me && m.text.trim().toLowerCase() === "ping") await sendMessage(team.id, "pong");
-  }
-}, 15_000);
-```
-
-## For apps: making a call
-
-Only with a key that has **Can make calls** on (admin page → API keys → Edit).
+### Install
 
 ```sh
-curl -X POST https://msg.axiosiiitl.dev/v1/calls \
-  -H "Authorization: Bearer wag_…" \
-  -H "Content-Type: application/json" \
-  -d '{"to": "919876543210", "text": "The server is down", "ring_seconds": 45}'
+git clone https://github.com/MrImmortal09/whatsapp-gateway.git && cd whatsapp-gateway
+go test ./...
+
+# Users: the gateway's, and nginx may reach its socket.
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin wa-gateway
+sudo usermod -aG wa-gateway www-data
+
+# Settings (see the table below), readable by the service only.
+sudo install -d -m 750 -o root -g wa-gateway /etc/whatsapp-gateway
+sudo install -m 640 -o root -g wa-gateway /dev/null /etc/whatsapp-gateway/env
+sudoedit /etc/whatsapp-gateway/env
+
+# Build and install a release, the wa-gateway command, and the service.
+sudo deploy/install.sh
+sudo install -m 644 deploy/whatsapp-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload
+
+# Link the number: scan the QR code in WhatsApp → Settings → Linked devices → Link a device.
+sudo install -d -m 700 -o wa-gateway -g wa-gateway /var/lib/whatsapp-gateway
+sudo wa-gateway pair
+sudo systemctl enable --now whatsapp-gateway
+
+# The admin password (or put a hash in ADMIN_PASSWORD_HASH), and a first key.
+sudo wa-gateway password
+sudo wa-gateway keys create --name my-app --recipients 919876543210
 ```
 
-It rings `to` on WhatsApp. With a `text` (up to 500 characters), the call reads it out twice
-when answered, then hangs up. The voice is the one set on the admin page's Calls tab (see
-below); without one it only rings, and
-hangs up 1.5 s after an answer. `ring_seconds` is 10 to 90 (default 45). Calls go to one
-person, never a group, and the key's recipient limits apply.
+Then put nginx in front: [`deploy/nginx-snippet-whatsapp-gateway.conf`](deploy/nginx-snippet-whatsapp-gateway.conf)
+passes on only the API, the docs and the admin page, with rate limits, and
+[`deploy/nginx-api.whatsapp.axiosiiitl.dev`](deploy/nginx-api.whatsapp.axiosiiitl.dev) is a
+site using it. The gateway trusts nginx's `X-Real-IP`, so behind Cloudflare, have nginx take
+the address from `CF-Connecting-IP` first, or keys limited to addresses won't work.
 
-The answer comes at once: `202 {"ok": true, "id": 42, "call_id": "…", "status": "calling"}`.
-Then `GET /v1/calls/42` (same key) gives `{"ok": true, "status": "…", "detail": "…",
-"talk_seconds": 9, …}`, where `status` is `calling`, `answered`, `unanswered` (declined or no
-answer; `detail` says which) or `failed`. Refusals are as for messages, plus 403
-`calls_not_allowed` (calls are off for the key) and 503 `calls_unavailable` (the calls device
-isn't linked or connected).
+For calls, also run the calls service (it links as a second device, from the admin page's
+**Calls** tab):
 
-### For agents: an MCP server
+```sh
+sudo useradd --system --home-dir /var/lib/whatsapp-calls --shell /usr/sbin/nologin wa-calls
+sudo usermod -aG wa-calls wa-gateway
+sudo deploy/install-calls.sh
+sudo install -m 644 deploy/whatsapp-calls.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now whatsapp-calls
+```
 
-`integrations/hermes/whatsapp_gateway_mcp.py` is an MCP server (stdio, Python standard library
-only) that gives an agent the tools `send_message`, `call`, `call_status` and `gateway_status`,
-with the agent's own key read from `WA_GATEWAY_KEY_FILE`. It was written for a
-[Hermes](https://github.com/NousResearch/hermes-agent) agent, as an MCP server in its
-`config.yaml`, and works with any MCP client.
+### Settings
 
-## Limits
+In `/etc/whatsapp-gateway/env`:
 
-Per key: messages an hour (default 60) and messages an hour to one recipient (default 10),
-set on the admin page. For the whole gateway: `GLOBAL_HOURLY_LIMIT` (300) and
-`GLOBAL_PER_RECIPIENT_HOURLY_LIMIT` (60), to keep the WhatsApp number from being flagged for
-spam. Only messages sent (or being sent) count; refused ones don't.
+| Variable | Default | |
+| --- | --- | --- |
+| `LISTEN_ADDR` | `127.0.0.1:3030` | Where it listens: `unix:/run/whatsapp-gateway/gateway.sock` behind nginx |
+| `PUBLIC_ORIGIN` | this gateway's | **Set it.** The gateway's address(es), comma-separated, the main one first: the admin page works only from these, and the docs use the first |
+| `DATA_DIR` | `/var/lib/whatsapp-gateway` | The session and the database |
+| `ADMIN_PHONE` | | Where admin sign-in codes and password-change notices go |
+| `ADMIN_PASSWORD_HASH` | | The first admin password's bcrypt hash (`sudo wa-gateway hash-password`). A password set on the admin page or with `wa-gateway password` wins over it |
+| `GLOBAL_HOURLY_LIMIT` | 300 | Messages an hour, all keys and the admin page together |
+| `GLOBAL_PER_RECIPIENT_HOURLY_LIMIT` | 60 | Messages an hour to one recipient |
+| `GLOBAL_CALLS_HOURLY_LIMIT` | 20 | Calls an hour |
+| `GLOBAL_CALLS_PER_RECIPIENT_HOURLY_LIMIT` | 5 | Calls an hour to one number |
+| `MAX_TEXT_LENGTH` | 16000 | Characters in a message |
+| `LOG_RETENTION_DAYS` | 90 | How long the log is kept |
+| `CHAT_RETENTION_DAYS` | 30 | How long chats' messages are kept; 0 keeps none |
+| `CALLS_SOCKET` | `/run/whatsapp-calls/calls.sock` | The calls service |
+| `COOKIE_SECURE` | true | `false` only for a local test over plain HTTP |
 
-Calls: per key, calls an hour (default 5, up to 100). For the whole gateway, the admin page's
-calls included: `GLOBAL_CALLS_HOURLY_LIMIT` (20) and `GLOBAL_CALLS_PER_RECIPIENT_HOURLY_LIMIT`
-(5). Every call placed counts, answered or not. At most 2 calls run at once.
+### Commands
 
-## Running it
+`sudo wa-gateway …` runs the binary's commands as the service's user:
 
-| What                     | Where                                                      |
-| ------------------------ | ---------------------------------------------------------- |
-| Service                  | `whatsapp-gateway.service`, user `wa-gateway`, sandboxed   |
-| Binary                   | `/opt/whatsapp-gateway/current` → `releases/<time>-<commit>` |
-| Settings and secrets     | `/etc/whatsapp-gateway/env` (root:wa-gateway, 640)         |
-| WhatsApp session, database | `/var/lib/whatsapp-gateway/` (`session.db`, `gateway.db`; 700) |
-| Socket nginx talks to    | `/run/whatsapp-gateway/gateway.sock` (`www-data` is in group `wa-gateway`) |
-| nginx site               | `/etc/nginx/sites-available/api.whatsapp.axiosiiitl.dev` (both addresses), with `/etc/nginx/snippets/whatsapp-gateway.conf` |
-| Commands                 | `sudo wa-gateway keys list` (and `create`, `delete`, `pair`) |
-| Calls service            | `whatsapp-calls.service`, user `wa-calls`, sandboxed; Node 24 (`/usr/local/bin/node`) |
-| Its code                 | `/opt/whatsapp-calls/current` → `releases/<time>` (`calls/` here, with its `node_modules` from `package-lock.json`) |
-| Its linked device's keys | `/var/lib/whatsapp-calls/auth/` (700, `wa-calls`)          |
-| Its voice settings and ElevenLabs key | `/var/lib/whatsapp-calls/tts.json` (600, `wa-calls`) |
-| Its socket               | `/run/whatsapp-calls/calls.sock` (group `wa-calls`, which only `wa-gateway` is also in) |
-
-Settings (`/etc/whatsapp-gateway/env`):
-
-| Variable | Meaning |
+| Command | |
 | --- | --- |
-| `LISTEN_ADDR` | `unix:/run/whatsapp-gateway/gateway.sock` |
-| `ADMIN_PASSWORD_HASH` | bcrypt hash: `printf '%s\n' 'the password' \| sudo wa-gateway hash-password` |
-| `ADMIN_PHONE` | where admin sign-in codes go |
-| `PUBLIC_ORIGIN` | `https://msg.axiosiiitl.dev,https://api.whatsapp.axiosiiitl.dev`: the addresses the admin page may be used from (checked on admin requests); the first is the main one |
-| `GLOBAL_HOURLY_LIMIT`, `GLOBAL_PER_RECIPIENT_HOURLY_LIMIT`, `MAX_TEXT_LENGTH`, `LOG_RETENTION_DAYS` | 300, 60, 16000, 90 |
-| `CHAT_RETENTION_DAYS` | 30: how long chats' messages are kept; 0 keeps none (the chat list and reading chats then show nothing, groups still list) |
-| `GLOBAL_CALLS_HOURLY_LIMIT`, `GLOBAL_CALLS_PER_RECIPIENT_HOURLY_LIMIT` | 20, 5 |
-| `CALLS_SOCKET` | `/run/whatsapp-calls/calls.sock` |
+| `keys list` | Every key, its limits, permissions and use |
+| `keys create --name NAME [--ips A,B] [--recipients X,Y] [--hourly N] [--per-recipient N] [--calls N] [--chats] [--note TEXT]` | A new key, printed once |
+| `keys import --name NAME --sha256 HEX …` | A key you already have, by its SHA-256 |
+| `keys delete ID` | Delete a key (its log stays) |
+| `password` / `password --clear` | Set the admin password and sign everyone out / go back to `ADMIN_PASSWORD_HASH` |
+| `pair` | Link the number again from a QR code (stop the service first) |
+| `hash-password` | A bcrypt hash of a password read on stdin |
 
-If WhatsApp can't deliver an admin sign-in code, the code is written to
-`/var/lib/whatsapp-gateway/admin-code.log` instead (`sudo cat` it).
-
-### Building and deploying
+### Updating
 
 ```sh
-cd ~/whatsapp-gateway
-/usr/local/go/bin/go test ./...
-sudo deploy/install.sh        # builds, installs a release, repoints current, restarts
-sudo deploy/install-calls.sh  # the calls service: npm ci from the lockfile, new release, restart
+git pull && go test ./...
+sudo deploy/install.sh        # builds, installs releases/<time>-<commit>, repoints current, restarts
+sudo deploy/install-calls.sh  # the calls service: npm ci from the lockfile; drops a call in progress
 ```
 
-Restarting `whatsapp-calls` drops any call in progress; the device stays linked.
+Releases stay in `/opt/whatsapp-gateway/releases/`: to roll back, point `current` at the one
+before and restart.
 
-### The calls device
+### Files
 
-Calls come from a second linked device on the same number (it shows on the phone under
-Linked devices as Chrome on Mac OS). It's separate from the gateway's own session, so linking,
-unlinking or losing it never affects messages. Link it on the admin page, in the **Calls** tab:
-**Link with a QR code** (scan it from WhatsApp → Settings → Linked devices → Link a device) or
-**Link with a phone number** (type the code shown into the phone). **Unlink** there, or
-removing it on the phone, stops calls. Incoming calls are left alone: the phone rings as
-always.
+| Path | |
+| --- | --- |
+| `/opt/whatsapp-gateway/current` | The running release |
+| `/etc/whatsapp-gateway/env` | Settings (root:wa-gateway, 640) |
+| `/var/lib/whatsapp-gateway/session.db` | The WhatsApp session. **Only one copy may run**: two knock each other off |
+| `/var/lib/whatsapp-gateway/gateway.db` | Keys (hashed), the log, admin sessions, chats' messages, the admin password set on the page |
+| `/var/lib/whatsapp-gateway/admin-code.log` | Sign-in codes, when WhatsApp can't deliver them |
+| `/var/lib/whatsapp-calls/auth/` | The calling device's keys |
+| `/var/lib/whatsapp-calls/tts.json` | The voice settings and ElevenLabs key (600) |
 
-### The voice that reads messages out
+### The voice
 
-Without an ElevenLabs key, espeak-ng (a robotic, local voice, through ffmpeg) reads messages.
-With one, saved on the Calls tab (**Voice for read-out calls**), ElevenLabs does, in one of its
-free default voices (the only ones a free account may use over the API): **Bella -
-Professional, Bright, Warm** unless another is picked there, with Multilingual v2 (it reads
-Hindi too) or Flash v2.5 (quicker, half the credits). The tab lists the voices (even before a
-key is saved), plays ElevenLabs' own samples (free), and reads a sentence of yours in the chosen
-voice (uses credits; at most 20 tries an hour). It shows the credits used this month if the key
-may read them.
+Without an ElevenLabs key, espeak-ng reads messages out (robotic, but local and free). With a
+key saved on the **Calls** tab, ElevenLabs does, in one of its free default voices, with
+Multilingual v2 (it reads Hindi too) or Flash v2.5 (quicker, half the credits). The tab plays
+samples and tries a sentence of yours. The speech is made while the phone rings, the last 10
+texts are cached, and if ElevenLabs fails (credits used up, or "unusual activity", which it says
+of many free accounts on cloud servers), espeak-ng takes over. Each message read out is sent to
+ElevenLabs.
 
-- The key needs "Text to Speech" access and "Voices" read access ("User" read too, for the
-  credits). It's checked with ElevenLabs before it's saved, and never shown again (only its
-  last 4 characters).
-- The speech is made while the phone rings, so it's ready when they answer; a phone that never
-  rings costs nothing. The last 10 texts are kept, so the same message again costs nothing.
-- If ElevenLabs fails (credits used up, the key refused, "unusual activity", which ElevenLabs
-  says of many free accounts used from cloud servers), espeak-ng reads the message and the
-  call's log says why. The tab shows the last failure.
-- Each message read out is sent to ElevenLabs, digits included.
+### If WhatsApp logs the gateway out
 
-### Linking a phone again
-
-Only one copy of a session may run: two knock each other off. If WhatsApp logs the gateway
-out (the admin page says so), link it again:
+The admin page says so. Link it again:
 
 ```sh
 sudo systemctl stop whatsapp-gateway
-sudo mv /var/lib/whatsapp-gateway/session.db /var/lib/whatsapp-gateway/session.db.old   # only if it's still there
-sudo wa-gateway pair          # scan the QR code: WhatsApp → Linked devices → Link a device
+sudo mv /var/lib/whatsapp-gateway/session.db /var/lib/whatsapp-gateway/session.db.old
+sudo wa-gateway pair
 sudo systemctl start whatsapp-gateway
 ```
 
 ## Security
 
-- The server listens only on a Unix socket that nginx can reach; it believes nginx's
-  `X-Real-IP` only there. nginx serves only the API's paths and the admin page (`/` sends you
-  there); everything else is 404.
-- Keys have 256 random bits and are stored as SHA-256 hashes. Wrong keys lock an address out
-  (20 in 15 minutes → 15 minutes).
-- Admin sign-in: bcrypt password, then a one-time 6-digit code (5 minutes, 5 tries) by
-  WhatsApp; 5 failures lock the address out for 15 minutes, and nginx rate-limits both steps.
-  Sessions last 12 hours, in an `HttpOnly`, `Secure`, `SameSite=Strict` `__Host-` cookie.
-  Changes need a custom header and our own origin (no cross-site requests), and the page has a
-  strict Content Security Policy.
-- The log keeps 90 days. It never stores a message's text: only its first 120 characters with
-  every run of 3 or more digits blanked, so codes don't end up in it.
-- Chats: the messages of the account's chats are kept for `CHAT_RETENTION_DAYS` (30), in
-  `gateway.db`, readable by the service's user and root only. Messages the gateway sent are kept
-  with their digits blanked. Only the admin page and keys with **Can read chats and groups**
-  (off unless turned on, and limited to a key's recipients) can read them, and every read by a
-  key is logged.
-- The service runs as its own user with a tight systemd sandbox; its state is readable by
+- The gateway listens only on a Unix socket that nginx can reach, and nginx passes on only the
+  API, the docs and the admin page; everything else is 404.
+- Keys have 256 random bits and are stored as SHA-256 hashes. 20 wrong keys from an address in
+  15 minutes lock it out for 15 minutes.
+- Admin sign-in: a bcrypt password, then a one-time 6-digit code by WhatsApp (5 minutes, 5
+  tries). 5 failures lock the address out for 15 minutes, and nginx rate-limits both steps.
+  Sessions last 12 hours in an `HttpOnly`, `Secure`, `SameSite=Strict` `__Host-` cookie.
+  Changing the password takes the current one, signs every other session out and sends a
+  WhatsApp notice. Changes need a custom header and the gateway's own origin, and the page has
+  a strict Content Security Policy.
+- The log never stores a message: only its first 120 characters with every run of 3 or more
+  digits hidden, so sign-in codes don't end up in it.
+- Chats' messages are readable only on the admin page and by keys with chat reading turned on,
+  limited to their recipients, and every read is logged.
+- Calls are off for every key unless turned on. The calls service listens only on a socket the
+  gateway can reach. The admin page's call audio needs the admin session and a call that page
+  started.
+- Both services run as their own users in a tight systemd sandbox; their state is readable by
   that user and root only.
-- Calls: off for every key unless an admin turns them on, with their own limits. The calls
-  service listens only on a socket the gateway can reach (not nginx). A call's audio from the
-  admin page goes over a WebSocket through the gateway, which needs the admin session, our own
-  origin, and a live call that page started; the page may use the microphone, nothing else.
-  Logs keep only a call's outcome, the start of its text with digits blanked, and the last 4
-  digits of numbers in the service's own log. The ElevenLabs key is readable by `wa-calls` and
-  root only, and the gateway passes it on without logging it.
+- The public docs never show keys, numbers or anything about the account.
+
+## Development
+
+```sh
+go test ./...                       # unit and HTTP tests, with a fake WhatsApp
+go test -race ./...
+
+# Run it locally against a fake WhatsApp: nothing is really sent.
+mkdir -p /tmp/wag
+export WA_FAKE=1 DATA_DIR=/tmp/wag LISTEN_ADDR=127.0.0.1:8080 PUBLIC_ORIGIN=http://127.0.0.1:8080 COOKIE_SECURE=false
+go run . keys create --name dev --chats
+go run . serve                       # then open http://127.0.0.1:8080/docs
+```
+
+| Path | |
+| --- | --- |
+| `main.go` | Settings, commands, startup |
+| `api.go`, `chats.go`, `calls.go` | The API: messages, chats and groups, calls |
+| `admin.go`, `password.go`, `web/` | The admin page (vanilla JS, no build step) |
+| `wa.go`, `wa_chats.go`, `phone.go` | WhatsApp: the session, recording chats, recipients |
+| `store.go`, `chats_store.go` | SQLite |
+| `docs.go`, `docs/` | The public docs (`docs/api.md`, `docs/openapi.json`) |
+| `calls/` | The calls service (Node) |
+| `integrations/hermes/` | The MCP server |
+| `deploy/` | Install scripts, systemd units, nginx config |
+
+---
+
+Built on [whatsmeow](https://github.com/tulir/whatsmeow), [Baileys](https://github.com/WhiskeySockets/Baileys)
+and [baileys-voip](https://www.npmjs.com/package/baileys-voip). WhatsApp may ban numbers that
+send spam: keep to people who expect your messages.

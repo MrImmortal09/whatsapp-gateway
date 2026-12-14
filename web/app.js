@@ -88,6 +88,7 @@ function detailClass(e) { return 'small ' + (e.kind !== 'call' || e.status === '
 function show(id) {
   for (const s of ['loading', 'login', 'app']) $('#' + s).hidden = s !== id;
   $('#logout').hidden = id !== 'app';
+  $('#change-password').hidden = id !== 'app';
   $('#wa-status').hidden = id !== 'app';
 }
 
@@ -162,6 +163,62 @@ $('#code-back').addEventListener('click', showLogin);
 $('#logout').addEventListener('click', async () => {
   try { await api('POST', 'logout'); } catch (_) { /* signed out anyway */ }
   showLogin();
+});
+
+// ---- the admin password ----
+
+$('#change-password').addEventListener('click', () => {
+  $('#password-form').reset();
+  $('#password-form').hidden = false;
+  $('#pw-done').hidden = true;
+  $('#pw-suggested').hidden = true;
+  $('#pw-error').textContent = '';
+  $('#password-dialog').showModal();
+  $('#pw-current').focus();
+});
+
+$('#pw-cancel').addEventListener('click', () => $('#password-dialog').close());
+$('#pw-close').addEventListener('click', () => $('#password-dialog').close());
+
+// A suggestion: 24 characters from an alphabet without look-alikes (about 140 bits).
+$('#pw-suggest').addEventListener('click', () => {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(64));
+  let pw = '';
+  for (const b of bytes) {
+    if (b < 228) pw += abc[b % abc.length]; // 228 = 4 × 57: no bias
+    if (pw.length === 24) break;
+  }
+  if (pw.length < 24) return $('#pw-suggest').click();
+  $('#pw-new').value = pw;
+  $('#pw-again').value = pw;
+  $('#pw-suggested-value').textContent = pw;
+  $('#pw-suggested').hidden = false;
+});
+
+$('#password-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  $('#pw-error').textContent = '';
+  const current = $('#pw-current').value, next = $('#pw-new').value;
+  if (next !== $('#pw-again').value) {
+    $('#pw-error').textContent = "The two new passwords don't match";
+    return;
+  }
+  $('#pw-save').disabled = true;
+  try {
+    const r = await api('POST', 'password', { current, new: next });
+    $('#password-form').reset();
+    $('#password-form').hidden = true;
+    $('#pw-done-text').textContent = 'Use the new password from now on. ' +
+      (r.signed_out === 1 ? '1 other browser was' : r.signed_out + ' other browsers were') +
+      ' signed out; this one stays signed in.';
+    $('#pw-done').hidden = false;
+    loadEvents().catch(() => {});
+  } catch (e) {
+    $('#pw-error').textContent = e.message;
+  } finally {
+    $('#pw-save').disabled = false;
+  }
 });
 
 // ---- overview ----

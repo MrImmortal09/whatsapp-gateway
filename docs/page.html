@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<meta name="description" content="How apps and AI agents send WhatsApp messages, place calls, and read chats and groups through the WhatsApp gateway's API.">
+<link rel="stylesheet" href="/docs/style.css">
+<link rel="alternate" type="text/markdown" href="/docs.md" title="This document as Markdown">
+<link rel="alternate" type="application/json" href="/openapi.json" title="OpenAPI description">
+</head>
+<body>
+<!--email_off-->
+<header class="top">
+  <a class="brand" href="/docs">WhatsApp gateway <span>API docs</span></a>
+  <nav class="formats" aria-label="Other formats">
+    <a href="/docs.md">Markdown</a>
+    <a href="/llms.txt">llms.txt</a>
+    <a href="/openapi.json">OpenAPI</a>
+  </nav>
+</header>
+<div class="layout">
+  <nav class="toc" aria-label="Contents">
+    <p class="toc-title">Contents</p>
+    <ol>
+    {{- range .Nav}}
+      <li><a href="#{{.ID}}">{{.Title}}</a></li>
+    {{- end}}
+    </ol>
+  </nav>
+  <main class="doc">
+{{.Body}}
+    <footer>Version {{.Version}}. For AI agents: <a href="/llms.txt">/llms.txt</a> has this whole page as plain Markdown.</footer>
+  </main>
+</div>
+<!--/email_off-->
+</body>
+</html>

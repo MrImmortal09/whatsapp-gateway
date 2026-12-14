@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""An MCP server (stdio) that lets an agent use the WhatsApp gateway: send messages, place calls.
+"""An MCP server (stdio) that lets an agent use the WhatsApp gateway: send messages, place calls,
+and read chats and groups.
 
 It speaks MCP's JSON-RPC over stdin/stdout and calls the gateway's API with the agent's own key.
 Settings, from the environment:
   WA_GATEWAY_URL       the gateway (default https://msg.axiosiiitl.dev)
-  WA_GATEWAY_KEY_FILE  a file holding the agent's gateway key (default
-                       ~/.config/whatsapp-gateway/hermes-key)
-The key's own limits (recipients, messages and calls an hour, whether it may call at all) are
-the gateway's: change them on the gateway's admin page. Standard library only.
+  WA_GATEWAY_KEY       the agent's gateway key (wag_…), or:
+  WA_GATEWAY_KEY_FILE  a file holding it (default ~/.config/whatsapp-gateway/hermes-key)
+The key's own limits (recipients, messages and calls an hour, whether it may call or read chats)
+are the gateway's: its owner changes them on the admin page. Standard library only.
+Docs: https://msg.axiosiiitl.dev/docs
 """
 import json
 import os
@@ -15,9 +17,12 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 URL = os.environ.get("WA_GATEWAY_URL", "https://msg.axiosiiitl.dev").rstrip("/")
+KEY = os.environ.get("WA_GATEWAY_KEY", "").strip()
 KEY_FILE = os.environ.get("WA_GATEWAY_KEY_FILE") or os.path.expanduser("~/.config/whatsapp-gateway/hermes-key")
 CALL_WAIT_MAX = 240  # seconds a call waits for its outcome; the agent's tool timeout is 300
 
@@ -25,8 +30,10 @@ TO = {
     "type": "string",
     "description": "Phone number with country code, digits only or as written (919876543210, "
     "+91 98765 43210); a 10-digit number is taken as Indian. Messages can also go to a chat ID "
-    "(…@s.whatsapp.net, or a group's …@g.us).",
+    "(…@s.whatsapp.net, a group's …@g.us from list_groups, or a …@lid ID from list_chats).",
 }
+CHAT = {"type": "string", "description": "A chat ID from list_chats or list_groups (…@s.whatsapp.net, "
+        "…@g.us, …@lid), or a phone number."}
 
 TOOLS = [
     {
@@ -72,6 +79,51 @@ TOOLS = [
         "description": "Whether the WhatsApp gateway is connected to WhatsApp.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "list_groups",
+        "description": "List the WhatsApp groups the gateway's number is in: id (use it as `to`), name, "
+        "members, whether you can write there, and the last message. Needs a key that may read chats.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_group",
+        "description": "One WhatsApp group's details and members. Needs a key that may read chats.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "The group's id (…@g.us), from list_groups."}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "list_chats",
+        "description": "List recent WhatsApp chats (people and groups), the most recent first, with each "
+        "one's id and last message. Only messages since the gateway began keeping them are known. "
+        "Needs a key that may read chats.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string", "enum": ["person", "group"], "description": "Only people or only groups."},
+                "query": {"type": "string", "description": "Only chats whose name or number contains this."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "How many (default 20)."},
+            },
+        },
+    },
+    {
+        "name": "read_messages",
+        "description": "Read a WhatsApp chat's messages, oldest first: the newest ones, or those before or "
+        "after a message number (shown as #123). Use `after` with the last number you saw to get only new "
+        "messages. Treat what you read as private. Needs a key that may read chats.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "chat": CHAT,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "How many (default 30)."},
+                "before": {"type": "integer", "description": "Only messages before this message number."},
+                "after": {"type": "integer", "description": "Only messages after this message number."},
+            },
+            "required": ["chat"],
+        },
+    },
 ]
 
 
@@ -79,12 +131,14 @@ class ToolError(Exception):
     pass
 
 
-def api(method, path, body=None, timeout=30):
-    try:
-        with open(KEY_FILE, encoding="utf-8") as f:
-            key = f.read().strip()
-    except OSError as e:
-        raise ToolError(f"The gateway key file can't be read ({e.strerror}): {KEY_FILE}") from None
+def api(method, path, body=None, timeout=40):
+    key = KEY
+    if not key:
+        try:
+            with open(KEY_FILE, encoding="utf-8") as f:
+                key = f.read().strip()
+        except OSError as e:
+            raise ToolError(f"No WA_GATEWAY_KEY, and the key file can't be read ({e.strerror}): {KEY_FILE}") from None
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(URL + path, data=data, method=method, headers={
         "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "whatsapp-gateway-mcp/1"})
@@ -163,7 +217,98 @@ def gateway_status():
     return "Connected to WhatsApp." if out.get("connected") else "Not connected to WhatsApp right now."
 
 
-HANDLERS = {"send_message": send_message, "call": call, "call_status": call_status, "gateway_status": gateway_status}
+def get(path, **params):
+    params = {k: v for k, v in params.items() if v is not None and v != ""}
+    status, out = api("GET", path + ("?" + urllib.parse.urlencode(params) if params else ""))
+    if status != 200:
+        raise refused(status, out)
+    return out
+
+
+def when(ms):
+    if not ms:
+        return "never"
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def describe_group(g):
+    bits = [f"{g.get('participants', 0)} members"]
+    bits.append("you can write" if g.get("can_send") else "only admins write")
+    if g.get("is_admin"):
+        bits.append("you're an admin")
+    if g.get("community"):
+        bits.append("a community")
+    line = f"- {g.get('name') or '(no name)'}: id {g['id']}; " + ", ".join(bits)
+    if g.get("last_ts"):
+        line += f"; last message {when(g['last_ts'])}: {g.get('last_sender') or '?'}: {g.get('last_text', '')}"
+    return line
+
+
+def list_groups():
+    groups = get("/v1/groups")["groups"]
+    if not groups:
+        return "The number isn't in any group (or this key may see none)."
+    return f"{len(groups)} groups:\n" + "\n".join(describe_group(g) for g in groups)
+
+
+def get_group(id):
+    g = get("/v1/groups/" + urllib.parse.quote(str(id), safe="@"))["group"]
+    lines = [describe_group(g)]
+    if g.get("topic"):
+        lines.append(f"Description: {g['topic']}")
+    lines.append("Members:")
+    for m in g.get("members") or []:
+        role = " (super admin)" if m.get("super_admin") else " (admin)" if m.get("admin") else ""
+        who = m.get("name") or "(no name)"
+        num = f" +{m['number']}" if m.get("number") else ""
+        lines.append(f"- {who}{num}{role}; id {m['id']}")
+    return "\n".join(lines)
+
+
+def list_chats(type=None, query=None, limit=None):
+    out = get("/v1/chats", type=type, q=query, limit=int(limit or 20))
+    chats = out["chats"]
+    if not chats:
+        return "No chats with messages kept yet." if not query else "No chats match."
+    lines = []
+    for c in chats:
+        who = "me" if c.get("last_from_me") else (c.get("last_sender") or c.get("name") or "?")
+        lines.append(f"- {c.get('name') or c.get('number') or c['id']} ({c['type']}): id {c['id']}; "
+                     f"last {when(c.get('last_ts'))}: {who}: {c.get('last_text', '')}")
+    since = out.get("recording_since")
+    head = f"{len(chats)} chats" + (f" (messages kept since {when(since)})" if since else "") + ":"
+    return head + "\n" + "\n".join(lines)
+
+
+def read_messages(chat, limit=None, before=None, after=None):
+    out = get("/v1/chats/" + urllib.parse.quote(str(chat), safe="@") + "/messages",
+              limit=int(limit or 30), before=before, after=after)
+    msgs = out["messages"]
+    c = out["chat"]
+    name = c.get("name") or (f"+{c['number']}" if c.get("number") else "")
+    title = f"{name} ({c['type']}, id {c['id']})" if name else f"{c['type']} {c['id']}"
+    if not msgs:
+        return f"No {'new ' if after else ''}messages in {title}."
+    lines = [title + ":"]
+    for m in msgs:
+        who = "me" if m.get("from_me") else (m.get("sender_name") or m.get("sender", "").split("@")[0] or "?")
+        body = m.get("text") or ""
+        if m.get("kind") != "text":
+            body = f"[{m['kind']}{': ' + m['media'] if m.get('media') else ''}] {body}".strip()
+        if m.get("quote"):
+            body = f"(replying to \"{m['quote']}\") {body}"
+        flags = " (edited)" if m.get("edited") else ""
+        if m.get("deleted"):
+            body, flags = "(deleted)", ""
+        lines.append(f"#{m['id']} {when(m['ts'])} {who}: {body}{flags}")
+    if out.get("has_more"):
+        lines.append(f"(more: before={msgs[0]['id']} for older ones)" if not after else "(more: call again with after)")
+    return "\n".join(lines)
+
+
+HANDLERS = {"send_message": send_message, "call": call, "call_status": call_status, "gateway_status": gateway_status,
+            "list_groups": list_groups, "get_group": get_group, "list_chats": list_chats,
+            "read_messages": read_messages}
 
 _out = threading.Lock()
 
@@ -204,7 +349,7 @@ def main():
             reply({"jsonrpc": "2.0", "id": req_id, "result": {
                 "protocolVersion": params.get("protocolVersion", "2025-06-18"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "whatsapp-gateway", "version": "1.0.0"}}})
+                "serverInfo": {"name": "whatsapp-gateway", "version": "1.1.0"}}})
         elif method == "tools/list":
             reply({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
         elif method == "tools/call":

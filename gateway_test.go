@@ -415,10 +415,15 @@ func TestOrigins(t *testing.T) {
 // the headers the page sends.
 func signIn(t *testing.T, g *gateway, fake *fakeSender, srv *httptest.Server) (*http.Client, map[string]string) {
 	t.Helper()
+	return signInWith(t, g, fake, srv, testPassword)
+}
+
+func signInWith(t *testing.T, g *gateway, fake *fakeSender, srv *httptest.Server, password string) (*http.Client, map[string]string) {
+	t.Helper()
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar}
 	admin := map[string]string{"X-Requested-With": "wag-admin", "Origin": g.cfg.PublicOrigin}
-	code, out := call(t, c, "POST", srv.URL+"/admin/api/login", admin, map[string]string{"password": testPassword})
+	code, out := call(t, c, "POST", srv.URL+"/admin/api/login", admin, map[string]string{"password": password})
 	if code != 200 {
 		t.Fatalf("login: %d %v", code, out)
 	}

@@ -1,0 +1,1378 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "WhatsApp gateway API",
+    "version": "%%VERSION%%",
+    "description": "Sends WhatsApp messages, places WhatsApp voice calls, and reads chats and groups, from one WhatsApp number, for other apps and AI agents. Each app has its own API key (wag_…), given by the gateway's owner, with its own limits and permissions. Full guide: %%BASE%%/docs (Markdown: %%BASE%%/docs.md)."
+  },
+  "externalDocs": {
+    "description": "The full guide",
+    "url": "%%BASE%%/docs"
+  },
+  "servers": [
+    {
+      "url": "%%BASE%%"
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Messages"
+    },
+    {
+      "name": "Calls",
+      "description": "Needs a key with Can make calls."
+    },
+    {
+      "name": "Chats and groups",
+      "description": "Needs a key with Can read chats and groups. A key limited to some recipients sees only those."
+    },
+    {
+      "name": "Status"
+    },
+    {
+      "name": "Original API",
+      "description": "Kept for older apps; use /v1."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Status"
+        ],
+        "operationId": "health",
+        "summary": "Whether the gateway is up and connected to WhatsApp",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Always 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "whatsapp"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ok"
+                    },
+                    "whatsapp": {
+                      "type": "string",
+                      "enum": [
+                        "connected",
+                        "disconnected"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "tags": [
+          "Status"
+        ],
+        "operationId": "getStatus",
+        "summary": "Whether WhatsApp is connected, checking the key",
+        "description": "A good first call to test a key. Not logged; counts towards no limit.",
+        "responses": {
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "connected"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "connected": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "key_disabled, address_not_allowed or recipient_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "tags": [
+          "Messages"
+        ],
+        "operationId": "sendMessage",
+        "summary": "Send a text message to a person or a group",
+        "description": "Waits until WhatsApp's server has the message (up to 30 seconds). 200 means WhatsApp accepted it, not that it was delivered. Not idempotent: a retry after a timeout or a 502 may send twice.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "to",
+                  "text"
+                ],
+                "properties": {
+                  "to": {
+                    "$ref": "#/components/schemas/Recipient"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000,
+                    "description": "Not blank. WhatsApp formatting works (*bold*, _italic_)."
+                  }
+                }
+              },
+              "example": {
+                "to": "919876543210",
+                "text": "Your order has shipped"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "id",
+                    "message_id",
+                    "to"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "id": {
+                      "type": "integer",
+                      "description": "The gateway's log entry"
+                    },
+                    "message_id": {
+                      "type": "string",
+                      "description": "WhatsApp's message ID"
+                    },
+                    "to": {
+                      "type": "string",
+                      "description": "The canonical chat ID"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: bad_request, bad_recipient, text_too_long (and for calls not_on_whatsapp)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "key_disabled, address_not_allowed or recipient_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "whatsapp_unavailable: the gateway isn't connected to WhatsApp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "send_failed: WhatsApp refused or failed the message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/calls": {
+      "post": {
+        "tags": [
+          "Calls"
+        ],
+        "operationId": "placeCall",
+        "summary": "Place a WhatsApp voice call",
+        "description": "Rings one person. With text, a voice reads it out twice when they answer, then hangs up; without it, the phone only rings. Answers at once; follow it with getCall.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "to"
+                ],
+                "properties": {
+                  "to": {
+                    "type": "string",
+                    "description": "One person's phone number (not a group or …@lid)."
+                  },
+                  "text": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Read out when answered. Optional."
+                  },
+                  "ring_seconds": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 90,
+                    "default": 45
+                  }
+                }
+              },
+              "example": {
+                "to": "919876543210",
+                "text": "The payments server is down.",
+                "ring_seconds": 45
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Ringing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "id",
+                    "call_id",
+                    "to",
+                    "status"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "id": {
+                      "type": "integer",
+                      "description": "Use it with getCall"
+                    },
+                    "call_id": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "const": "calling"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: bad_request, bad_recipient, text_too_long (and for calls not_on_whatsapp)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "calls_not_allowed, key_disabled, address_not_allowed or recipient_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "call_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "calls_unavailable: the calling device isn't connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/calls/{id}": {
+      "get": {
+        "tags": [
+          "Calls"
+        ],
+        "operationId": "getCall",
+        "summary": "How a call placed with this key went",
+        "description": "Poll every 3 to 5 seconds until status isn't calling.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "The id placeCall returned"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Call"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "key_disabled, address_not_allowed or recipient_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such call for this key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/groups": {
+      "get": {
+        "tags": [
+          "Chats and groups"
+        ],
+        "operationId": "listGroups",
+        "summary": "Every group the number is in",
+        "responses": {
+          "200": {
+            "description": "Groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "groups"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Group"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "whatsapp_unavailable: the gateway isn't connected to WhatsApp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "chats_not_allowed, key_disabled or address_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "whatsapp_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/groups/{id}": {
+      "get": {
+        "tags": [
+          "Chats and groups"
+        ],
+        "operationId": "getGroup",
+        "summary": "One group, with its members",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The group's …@g.us ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "group"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "group": {
+                      "$ref": "#/components/schemas/Group"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: bad_request, bad_recipient, text_too_long (and for calls not_on_whatsapp)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "whatsapp_unavailable: the gateway isn't connected to WhatsApp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "chats_not_allowed, recipient_not_allowed, key_disabled or address_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no such group, or the number isn't in it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "whatsapp_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chats": {
+      "get": {
+        "tags": [
+          "Chats and groups"
+        ],
+        "operationId": "listChats",
+        "summary": "Chats with messages kept, the most recent first",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "person",
+                "group"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of a name or number"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "chats",
+                    "recording_since",
+                    "retention_days"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "chats": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Chat"
+                      }
+                    },
+                    "recording_since": {
+                      "type": "integer",
+                      "description": "When the oldest message kept was stored, Unix ms; 0 if none"
+                    },
+                    "retention_days": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: bad_request, bad_recipient, text_too_long (and for calls not_on_whatsapp)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "chats_not_allowed, key_disabled or address_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chats/{id}/messages": {
+      "get": {
+        "tags": [
+          "Chats and groups"
+        ],
+        "operationId": "readMessages",
+        "summary": "A chat's messages, oldest first",
+        "description": "With neither before nor after, the newest messages. Poll with after=<the last id seen> for new ones.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "A chat ID (919876543210@s.whatsapp.net, 120363…@g.us, …@lid) or a phone number. URL-encode it.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Messages before this message id (older page)"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Messages stored after this message id (new ones). Not with before."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "chat",
+                    "messages",
+                    "has_more"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "chat": {
+                      "$ref": "#/components/schemas/Chat"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Message"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean",
+                      "description": "The page was full: there may be more in that direction"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: bad_request, bad_recipient, text_too_long (and for calls not_on_whatsapp)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no key, or an unknown or deleted one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited (an hourly limit is used up) or locked_out (too many wrong keys from this address)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "chats_not_allowed, recipient_not_allowed, key_disabled or address_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sendText": {
+      "post": {
+        "tags": [
+          "Original API"
+        ],
+        "operationId": "legacySendText",
+        "summary": "Send a message (original API)",
+        "deprecated": true,
+        "security": [
+          {
+            "legacyKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "chatId",
+                  "text"
+                ],
+                "properties": {
+                  "chatId": {
+                    "type": "string",
+                    "example": "919876543210@c.us"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "string",
+                      "const": "true"
+                    },
+                    "messageId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/isConnected": {
+      "get": {
+        "tags": [
+          "Original API"
+        ],
+        "operationId": "legacyIsConnected",
+        "summary": "Whether WhatsApp is connected (original API)",
+        "deprecated": true,
+        "security": [
+          {
+            "legacyKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connected": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Authorization: Bearer wag_… (X-API-Key: wag_… works too)"
+      },
+      "legacyKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "key"
+      }
+    },
+    "schemas": {
+      "Recipient": {
+        "type": "string",
+        "description": "A phone number with its country code (919876543210, +91 98765 43210; a 10-digit number is taken as Indian) or a chat ID: …@s.whatsapp.net, …@c.us, a group's …@g.us, or …@lid.",
+        "examples": [
+          "919876543210",
+          "120363012345678901@g.us"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string",
+            "description": "For people"
+          },
+          "code": {
+            "type": "string",
+            "description": "For programs",
+            "enum": [
+              "bad_request",
+              "bad_recipient",
+              "not_on_whatsapp",
+              "text_too_long",
+              "unauthorized",
+              "key_disabled",
+              "address_not_allowed",
+              "recipient_not_allowed",
+              "calls_not_allowed",
+              "chats_not_allowed",
+              "not_found",
+              "rate_limited",
+              "too_many_calls",
+              "locked_out",
+              "internal",
+              "send_failed",
+              "whatsapp_failed",
+              "call_failed",
+              "whatsapp_unavailable",
+              "calls_unavailable"
+            ]
+          }
+        }
+      },
+      "Call": {
+        "type": "object",
+        "required": [
+          "ok",
+          "id",
+          "status"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "integer"
+          },
+          "call_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "calling",
+              "answered",
+              "unanswered",
+              "failed"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "Why it was unanswered or failed"
+          },
+          "talk_seconds": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix ms"
+          }
+        }
+      },
+      "Chat": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Use it as to"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "person",
+              "group"
+            ]
+          },
+          "number": {
+            "type": "string"
+          },
+          "last_ts": {
+            "type": "integer",
+            "description": "Unix ms"
+          },
+          "last_text": {
+            "type": "string"
+          },
+          "last_from_me": {
+            "type": "boolean"
+          },
+          "last_sender": {
+            "type": "string"
+          }
+        }
+      },
+      "Member": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "admin"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "admin": {
+            "type": "boolean"
+          },
+          "super_admin": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Group": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "participants",
+          "can_send"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "…@g.us; use it as to"
+          },
+          "name": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "participants": {
+            "type": "integer"
+          },
+          "is_admin": {
+            "type": "boolean",
+            "description": "The gateway's number is an admin"
+          },
+          "announce_only": {
+            "type": "boolean",
+            "description": "Only admins may write"
+          },
+          "can_send": {
+            "type": "boolean",
+            "description": "Sending there will work"
+          },
+          "community": {
+            "type": "boolean"
+          },
+          "community_id": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "description": "Unix ms"
+          },
+          "last_ts": {
+            "type": "integer"
+          },
+          "last_text": {
+            "type": "string"
+          },
+          "last_sender": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "description": "Only from getGroup"
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": [
+          "id",
+          "ts",
+          "from_me",
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The cursor for before and after"
+          },
+          "chat": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "integer",
+            "description": "Unix ms"
+          },
+          "from_me": {
+            "type": "boolean"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "sender_name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "video",
+              "gif",
+              "audio",
+              "voice",
+              "document",
+              "sticker",
+              "location",
+              "contact",
+              "poll",
+              "event",
+              "invite",
+              "other"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "The text, a caption, or a poll's question"
+          },
+          "media": {
+            "type": "string",
+            "description": "What the attachment was (file name, length, coordinates, poll options)"
+          },
+          "quote": {
+            "type": "string",
+            "description": "The start of the message it replies to"
+          },
+          "via": {
+            "type": "string",
+            "description": "Set when the gateway sent it; digits hidden then"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

@@ -9,10 +9,12 @@
 <script src="app.js" defer></script>
 </head>
 <body>
+<!--email_off-->
 <header class="top">
   <div class="brand">WhatsApp gateway</div>
   <div id="wa-status" class="pill" hidden></div>
   <span class="spacer"></span>
+  <button id="change-password" class="ghost" type="button" hidden>Change password</button>
   <button id="logout" class="ghost" type="button" hidden>Sign out</button>
 </header>
 
@@ -38,6 +40,7 @@
       </div>
     </form>
     <p id="login-error" class="error" role="alert"></p>
+    <p class="muted">Building an app or an agent? <a href="/docs">Read the API docs</a>; no sign-in needed.</p>
   </section>
 
   <section id="app" hidden>
@@ -305,6 +308,10 @@
     </div>
 
     <div id="tab-docs" class="tab docs" hidden>
+      <p class="muted">The full guide for apps and AI agents is public, with no sign-in:
+        <a href="/docs" target="_blank" rel="noopener">/docs</a> (also as Markdown at
+        <a href="/llms.txt" target="_blank" rel="noopener">/llms.txt</a>, and
+        <a href="/openapi.json" target="_blank" rel="noopener">/openapi.json</a>). Send app developers and agents there.</p>
       <h2>Sending a message</h2>
       <p>Each app gets its own key from the <b>API keys</b> tab. Send it as a bearer token:</p>
       <pre id="doc-send"></pre>
@@ -401,6 +408,42 @@
   </form>
 </dialog>
 
+<dialog id="password-dialog">
+  <form id="password-form" method="dialog">
+    <h2>Change the admin password</h2>
+    <label>Current password
+      <input type="password" id="pw-current" autocomplete="current-password" required>
+    </label>
+    <label>New password
+      <input type="password" id="pw-new" autocomplete="new-password" minlength="12" maxlength="72" required>
+    </label>
+    <label>New password again
+      <input type="password" id="pw-again" autocomplete="new-password" minlength="12" maxlength="72" required>
+    </label>
+    <p class="muted">12 to 72 characters. Signing in still takes a WhatsApp code too. Every other browser is
+      signed out, and you get a WhatsApp message about the change.</p>
+    <div class="actions start">
+      <button type="button" class="ghost" id="pw-suggest">Suggest a strong one</button>
+    </div>
+    <div id="pw-suggested" hidden>
+      <p class="muted">Filled in above. Save it somewhere safe before you change it:</p>
+      <code id="pw-suggested-value" class="secret"></code>
+    </div>
+    <p id="pw-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="ghost" id="pw-cancel">Cancel</button>
+      <button type="submit" id="pw-save">Change password</button>
+    </div>
+  </form>
+  <div id="pw-done" hidden>
+    <h2>Password changed</h2>
+    <p id="pw-done-text"></p>
+    <div class="actions">
+      <button type="button" id="pw-close">Done</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="secret-dialog">
   <h2>Copy the key now</h2>
   <p>This is the only time it's shown: only a hash of it is stored. Put it in the app's server-side secrets.</p>
@@ -424,5 +467,6 @@
     </div>
   </form>
 </dialog>
+<!--/email_off-->
 </body>
 </html>

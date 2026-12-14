@@ -229,7 +229,7 @@ func securityHeaders(next http.Handler, connectSrc string) http.Handler {
 			h.Set("Content-Security-Policy", csp)
 			// The microphone is for calls from the admin page; nothing else may use it.
 			h.Set("Permissions-Policy", "microphone=(self), camera=(), geolocation=(), payment=(), usb=()")
-			h.Set("Cache-Control", "no-store")
+			h.Set("Cache-Control", "no-store, no-transform") // see docsRoutes
 		}
 		next.ServeHTTP(w, r)
 	})

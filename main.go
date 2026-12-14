@@ -24,11 +24,9 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
-const version = "1.1.0"
+const version = "1.3.0"
 
 const usage = `whatsapp-gateway: send WhatsApp messages for other apps, one API key per app.
 
@@ -38,6 +36,8 @@ const usage = `whatsapp-gateway: send WhatsApp messages for other apps, one API 
   whatsapp-gateway keys create --name NAME [--ips A,B] [--recipients X,Y] [--hourly N] [--per-recipient N] [--calls N] [--chats] [--note TEXT]
   whatsapp-gateway keys import --name NAME --sha256 HEX [the same options]
   whatsapp-gateway keys delete ID
+  whatsapp-gateway password         set the admin password (typed twice, or one line on stdin)
+                                    and sign every browser out; --clear goes back to ADMIN_PASSWORD_HASH
   whatsapp-gateway hash-password    read a password on stdin, print its bcrypt hash
   whatsapp-gateway version
 
@@ -114,6 +114,8 @@ func main() {
 		err = pair(loadConfig())
 	case "keys":
 		err = keysCommand(loadConfig(), args, os.Stdout)
+	case "password":
+		err = passwordCommand(loadConfig(), args, os.Stdin, os.Stdout)
 	case "hash-password":
 		err = hashPassword(os.Stdin, os.Stdout)
 	case "version":
@@ -164,8 +166,8 @@ func serve(cfg config) error {
 	}
 	defer wa.Close()
 
-	if cfg.AdminPasswordHash == "" {
-		log.Print("ADMIN_PASSWORD_HASH isn't set, so nobody can sign in to the admin page")
+	if h, _ := st.GetSetting(passwordSetting); h == "" && cfg.AdminPasswordHash == "" {
+		log.Print("no admin password is set (whatsapp-gateway password, or ADMIN_PASSWORD_HASH), so nobody can sign in to the admin page")
 	}
 	g := newGateway(cfg, st, wa)
 	ln, err := listen(cfg.ListenAddr)
@@ -319,14 +321,10 @@ func hashPassword(in io.Reader, out io.Writer) error {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
-	pw := strings.TrimRight(line, "\r\n")
-	if len(pw) < 16 || len(pw) > 72 {
-		return errors.New("use a password of 16 to 72 characters")
-	}
-	h, err := bcrypt.GenerateFromPassword([]byte(pw), 12)
+	h, err := hashNewPassword(strings.TrimRight(line, "\r\n"))
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(out, string(h))
+	_, err = fmt.Fprintln(out, h)
 	return err
 }

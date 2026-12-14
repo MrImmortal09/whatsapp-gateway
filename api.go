@@ -50,6 +50,7 @@ func (g *gateway) routes() http.Handler {
 	mux.HandleFunc("GET /v1/groups", g.handleGroups)
 	mux.HandleFunc("GET /v1/groups/{group}", g.handleGroup)
 	g.adminRoutes(mux)
+	g.docsRoutes(mux)
 	// The admin page's call audio is a WebSocket to its own address.
 	connect := []string{"'self'"}
 	seen := map[string]bool{}

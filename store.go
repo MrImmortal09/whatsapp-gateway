@@ -78,7 +78,7 @@ func openStore(path string) (*store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(schema + chatSchema); err != nil {
+	if _, err := db.Exec(schema + chatSchema + settingsSchema); err != nil {
 		db.Close()
 		return nil, err
 	}

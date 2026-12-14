@@ -55,6 +55,7 @@ func (g *gateway) adminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/logs", g.requireAdmin(g.adminLogs))
 	mux.HandleFunc("GET /admin/api/events", g.requireAdmin(g.adminEvents))
 	mux.HandleFunc("POST /admin/api/send", g.requireAdmin(g.adminSend))
+	mux.HandleFunc("POST /admin/api/password", g.requireAdmin(g.adminChangePassword))
 	g.callRoutes(mux)
 	g.chatAdminRoutes(mux)
 }
@@ -205,14 +206,15 @@ func (g *gateway) adminSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]bool{
 		"authenticated": g.adminAuthed(r),
-		"configured":    g.cfg.AdminPasswordHash != "",
+		"configured":    g.passwordHash() != "",
 	})
 }
 
 func (g *gateway) adminLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if g.cfg.AdminPasswordHash == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Admin sign-in isn't set up on the server (ADMIN_PASSWORD_HASH)"})
+	hash := g.passwordHash()
+	if hash == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Admin sign-in isn't set up on the server: run whatsapp-gateway password there"})
 		return
 	}
 	if g.adminFails.locked(ip) {
@@ -226,7 +228,7 @@ func (g *gateway) adminLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the password"})
 		return
 	}
-	if bcrypt.CompareHashAndPassword([]byte(g.cfg.AdminPasswordHash), []byte(req.Password)) != nil {
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
 		locked := g.adminFails.fail(ip)
 		g.st.AddEvent(ip, "sign-in failed", "wrong password")
 		if locked {
