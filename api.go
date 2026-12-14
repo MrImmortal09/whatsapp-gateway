@@ -13,16 +13,17 @@ import (
 )
 
 type gateway struct {
-	cfg        config
-	st         *store
-	wa         Sender
-	started    int64
-	keyFails   *lockout // wrong API keys, per address
-	adminFails *lockout // wrong admin passwords and codes, per address
-	sendMu     sync.Mutex
-	calls      *callsClient // whatsapp-calls
-	callMu     sync.Mutex
-	liveCalls  sync.Map // call ID → log ID, for the live calls the admin page started
+	cfg         config
+	st          *store
+	wa          Sender
+	started     int64
+	keyFails    *lockout // wrong API keys, per address
+	adminFails  *lockout // wrong admin passwords and codes, per address
+	sendMu      sync.Mutex
+	calls       *callsClient // whatsapp-calls
+	callMu      sync.Mutex
+	liveCalls   sync.Map // call ID → log ID, for the live calls the admin page started
+	readsLogged sync.Map // key, endpoint and chat → when such a read was last logged
 }
 
 func newGateway(cfg config, st *store, wa Sender) *gateway {
@@ -44,6 +45,10 @@ func (g *gateway) routes() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { g.handleStatus(w, r, false) })
 	mux.HandleFunc("POST /v1/calls", g.handleCall)
 	mux.HandleFunc("GET /v1/calls/{id}", g.handleCallStatus)
+	mux.HandleFunc("GET /v1/chats", g.handleChats)
+	mux.HandleFunc("GET /v1/chats/{chat}/messages", g.handleChatMessages)
+	mux.HandleFunc("GET /v1/groups", g.handleGroups)
+	mux.HandleFunc("GET /v1/groups/{group}", g.handleGroup)
 	g.adminRoutes(mux)
 	// The admin page's call audio is a WebSocket to its own address.
 	connect := []string{"'self'"}
@@ -261,6 +266,7 @@ func (g *gateway) handleSend(w http.ResponseWriter, r *http.Request, legacy bool
 		return
 	}
 	_ = g.st.FinishLog(id, "sent", http.StatusOK, "", msgID, dur)
+	g.recordSent(jid, msgID, text, "key "+key.Name)
 	log.Printf("sent: key %q to …%s, %d characters, %d ms", key.Name, last4(jid.User), entry.Length, dur)
 	if legacy {
 		writeJSON(w, http.StatusOK, map[string]string{"success": "true", "messageId": msgID})
@@ -335,6 +341,17 @@ func (g *gateway) housekeeping(ctx context.Context) {
 		if err := g.st.Prune(nowMs(), time.Duration(g.cfg.RetentionDays)*24*time.Hour); err != nil {
 			log.Printf("pruning old entries: %v", err)
 		}
+		if g.cfg.ChatRetentionDays > 0 {
+			if err := g.st.PruneChats(nowMs(), time.Duration(g.cfg.ChatRetentionDays)*24*time.Hour); err != nil {
+				log.Printf("pruning old chat messages: %v", err)
+			}
+		}
+		g.readsLogged.Range(func(k, v any) bool {
+			if time.Since(v.(time.Time)) > readLogEvery {
+				g.readsLogged.Delete(k)
+			}
+			return true
+		})
 		g.keyFails.prune()
 		g.adminFails.prune()
 		select {

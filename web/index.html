@@ -46,6 +46,7 @@
 
     <nav class="tabs" role="tablist">
       <button type="button" data-tab="keys" class="active">API keys</button>
+      <button type="button" data-tab="chats">Chats &amp; groups</button>
       <button type="button" data-tab="send">Send a message</button>
       <button type="button" data-tab="calls">Calls</button>
       <button type="button" data-tab="logs">Logs</button>
@@ -68,6 +69,52 @@
           </tr></thead>
           <tbody></tbody>
         </table>
+      </div>
+    </div>
+
+    <div id="tab-chats" class="tab" hidden>
+      <div class="chats">
+        <aside class="chat-side">
+          <div class="seg" role="tablist">
+            <button type="button" data-list="recent" class="active">Recent chats</button>
+            <button type="button" data-list="groups">Groups <span id="groups-count" class="muted"></span></button>
+          </div>
+          <div class="chat-search">
+            <input id="chat-search" type="search" placeholder="Search names and numbers" autocomplete="off" aria-label="Search chats">
+            <button type="button" id="chat-refresh" class="ghost small-btn" title="Ask WhatsApp again">Refresh</button>
+          </div>
+          <ul id="chat-list" class="chat-list"></ul>
+          <p id="chat-list-note" class="small muted chat-list-note"></p>
+        </aside>
+        <section class="chat-main">
+          <div id="chat-empty" class="chat-empty muted">Pick a chat or a group to read it and write to it.</div>
+          <div id="chat-view" class="chat-view" hidden>
+            <header class="chat-head">
+              <div class="chat-title">
+                <div id="chat-name" class="strong"></div>
+                <div id="chat-sub" class="small muted"></div>
+              </div>
+              <span class="spacer"></span>
+              <button type="button" id="chat-copy" class="ghost small-btn">Copy chat ID</button>
+              <button type="button" id="chat-members-btn" class="ghost small-btn" hidden>Members</button>
+            </header>
+            <div id="chat-members" class="chat-members" hidden></div>
+            <div id="chat-scroll" class="chat-scroll">
+              <div class="chat-older">
+                <button type="button" id="chat-older" class="ghost small-btn" hidden>Load older</button>
+                <button type="button" id="chat-phone" class="ghost small-btn" hidden>Ask the phone for older messages</button>
+                <span id="chat-older-note" class="small muted"></span>
+              </div>
+              <div id="chat-items"></div>
+            </div>
+            <form id="chat-form" class="chat-compose">
+              <textarea id="chat-text" rows="2" placeholder="Message: Enter sends, Shift+Enter starts a new line" aria-label="Message"></textarea>
+              <button type="submit" id="chat-send">Send</button>
+            </form>
+            <p id="chat-note" class="small muted chat-note"></p>
+            <p id="chat-error" class="error chat-note" role="alert"></p>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -230,6 +277,7 @@
         <select id="f-kind" aria-label="Kind">
           <option value="send">Messages</option>
           <option value="call">Calls</option>
+          <option value="read">Chat reads</option>
           <option value="all">All requests</option>
         </select>
         <input id="f-q" type="search" placeholder="Number or address">
@@ -264,9 +312,36 @@
         <code>{"ok": false, "error": "…", "code": "…"}</code> with HTTP 400 (bad request), 401 (wrong key), 403 (key disabled,
         or not allowed from that address or to that recipient), 429 (a limit is used up) or 502/503 (WhatsApp failed or isn't connected).</p>
       <p><code>to</code> takes <code>919876543210</code>, <code>+91 98765 43210</code>, a 10-digit Indian number, or a chat ID
-        (<code>…@s.whatsapp.net</code>, <code>…@c.us</code>, a group's <code>…@g.us</code>).</p>
+        (<code>…@s.whatsapp.net</code>, <code>…@c.us</code>, a group's <code>…@g.us</code>, or a <code>…@lid</code> ID from the chat list).</p>
       <h2>Checking the connection</h2>
       <pre id="doc-status"></pre>
+      <h2>Chats and groups</h2>
+      <p>A key can read chats only once <b>Can read chats and groups</b> is on for it (off for every key unless turned on).
+        A key limited to some recipients sees and reads only those chats. Sending to a group, or to any chat, is the usual
+        <code>POST /v1/messages</code> with the chat's <code>id</code> as <code>to</code>.</p>
+      <pre id="doc-chats"></pre>
+      <ul class="small">
+        <li><code>GET /v1/groups</code>: every group the number is in: <code>id</code>, <code>name</code>, <code>participants</code>,
+          <code>can_send</code> (false in a group where only admins may write, unless the number is an admin), its last message.
+          <code>GET /v1/groups/{id}</code> adds <code>members</code>.</li>
+        <li><code>GET /v1/chats</code>: chats with messages kept, the most recent first. <code>?type=group</code> or
+          <code>person</code>, <code>?q=</code> a name or number, <code>?limit=</code> (50, up to 500).</li>
+        <li><code>GET /v1/chats/{id}/messages</code>: oldest first. <code>?limit=</code> (50, up to 200),
+          <code>?before=&lt;id&gt;</code> for older ones, <code>?after=&lt;id&gt;</code> for new ones since you last looked.
+          Each message has <code>kind</code> (<code>text</code>, <code>image</code>, <code>voice</code>, <code>document</code>…),
+          <code>text</code> (or the caption), <code>from_me</code>, <code>sender</code> and <code>sender_name</code>.</li>
+        <li>Refusals as for messages, plus 403 <code>chats_not_allowed</code> (reading is off for the key).</li>
+      </ul>
+      <p class="small muted">The gateway keeps the messages it sees from <span id="doc-since">when chats were turned on</span>,
+        for <span id="doc-retention">30</span> days: what people write, what's sent from the phone, and what apps send through the gateway,
+        stored with every run of 3 or more digits hidden so codes sent for apps can't be read back. Photos and files aren't
+        downloaded: a message says what it was. Reads are logged under "Chat reads", once per key and chat every 10 minutes.</p>
+      <h2>TypeScript</h2>
+      <p>A small client for Node 18+, Deno or Bun (it uses <code>fetch</code>), with examples: send to a group, read a chat,
+        and watch it for new messages.</p>
+      <div class="code-head"><span class="small muted">whatsapp-gateway.ts</span><span class="spacer"></span>
+        <button type="button" id="doc-ts-copy" class="ghost small-btn">Copy</button></div>
+      <pre id="doc-ts"></pre>
       <h2>Calls</h2>
       <p>A key can make calls only once <b>Can make calls</b> is on for it (off for every key unless turned on).
         A call rings the number on WhatsApp, from the gateway's number; with a <code>text</code> it reads the text
@@ -307,6 +382,7 @@
         <input id="k-per" type="number" min="1" max="1000" value="10" required>
       </label>
     </div>
+    <label class="check chats-row"><input type="checkbox" id="k-chats"> Can read chats and groups (lists, members and messages)</label>
     <div class="row calls-row">
       <label class="check"><input type="checkbox" id="k-calls"> Can make calls</label>
       <label>Calls an hour

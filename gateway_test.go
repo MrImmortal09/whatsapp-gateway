@@ -30,7 +30,8 @@ func newTestGateway(t *testing.T) (*gateway, *fakeSender, *httptest.Server) {
 	srv := httptest.NewUnstartedServer(nil)
 	cfg := config{DataDir: dir, AdminPasswordHash: string(hash), AdminPhone: "9876543210",
 		PublicOrigin: "http://" + srv.Listener.Addr().String(), CookieSecure: false,
-		GlobalHourlyLimit: 300, GlobalPerRecipientHourly: 60, MaxTextLength: 1000, RetentionDays: 90}
+		GlobalHourlyLimit: 300, GlobalPerRecipientHourly: 60, MaxTextLength: 1000, RetentionDays: 90,
+		ChatRetentionDays: 30}
 	fake := newFakeSender()
 	g := newGateway(cfg, st, fake)
 	srv.Config.Handler = g.routes()

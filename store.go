@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS logs (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
 	ts           INTEGER NOT NULL,          -- Unix ms
 	key_id       TEXT,                      -- NULL: no key or an unknown one; '_admin': admin sign-in codes; '_site': sent from the admin page
-	kind         TEXT NOT NULL,             -- send, status, call
+	kind         TEXT NOT NULL,             -- send, status, call, read (chats and groups)
 	endpoint     TEXT NOT NULL,
 	ip           TEXT NOT NULL,
 	recipient    TEXT NOT NULL DEFAULT '',
@@ -78,7 +78,7 @@ func openStore(path string) (*store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + chatSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -90,12 +90,14 @@ func openStore(path string) (*store, error) {
 }
 
 // migrate adds the columns that came after the first schema. New keys, and the
-// keys that existed before calls did, can't make calls until it's turned on.
+// keys that existed before calls (or chats) did, can't make calls (or read chats)
+// until it's turned on.
 func migrate(db *sql.DB) error {
 	for _, c := range []struct{ table, column, def string }{
 		{"api_keys", "calls_enabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"api_keys", "calls_hourly_limit", "INTEGER NOT NULL DEFAULT 5"},
 		{"logs", "talk_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"api_keys", "chats_enabled", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -135,6 +137,7 @@ type apiKey struct {
 	Note                    string   `json:"note"`
 	CallsEnabled            bool     `json:"calls_enabled"`
 	CallsHourlyLimit        int      `json:"calls_hourly_limit"`
+	ChatsEnabled            bool     `json:"chats_enabled"`
 	LastUsed                int64    `json:"last_used"`
 	DeletedAt               int64    `json:"deleted_at"`
 	Sent24h                 int      `json:"sent_24h"`
@@ -146,19 +149,19 @@ type apiKey struct {
 
 const keyColumns = `id, name, hint, created_at, created_by, enabled, allowed_ips, allowed_recipients,
 	hourly_limit, per_recipient_hourly_limit, note, last_used_at, COALESCE(deleted_at, 0),
-	calls_enabled, calls_hourly_limit, key_hash`
+	calls_enabled, calls_hourly_limit, chats_enabled, key_hash`
 
 func scanKey(sc interface{ Scan(...any) error }) (*apiKey, error) {
 	var k apiKey
 	var ips, recips string
-	var enabled, calls int
+	var enabled, calls, chats int
 	err := sc.Scan(&k.ID, &k.Name, &k.Hint, &k.CreatedAt, &k.CreatedBy, &enabled, &ips, &recips,
 		&k.HourlyLimit, &k.PerRecipientHourlyLimit, &k.Note, &k.LastUsed, &k.DeletedAt,
-		&calls, &k.CallsHourlyLimit, &k.hash)
+		&calls, &k.CallsHourlyLimit, &chats, &k.hash)
 	if err != nil {
 		return nil, err
 	}
-	k.Enabled, k.CallsEnabled = enabled == 1, calls == 1
+	k.Enabled, k.CallsEnabled, k.ChatsEnabled = enabled == 1, calls == 1, chats == 1
 	k.AllowedIPs, k.AllowedRecipients = splitList(ips), splitList(recips)
 	return &k, nil
 }
@@ -183,20 +186,21 @@ func (s *store) KeyByID(id string) (*apiKey, error) {
 func (s *store) CreateKey(k *apiKey) error {
 	_, err := s.db.Exec(`INSERT INTO api_keys (id, name, key_hash, hint, created_at, created_by, enabled,
 		allowed_ips, allowed_recipients, hourly_limit, per_recipient_hourly_limit, note,
-		calls_enabled, calls_hourly_limit)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		calls_enabled, calls_hourly_limit, chats_enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.ID, k.Name, k.hash, k.Hint, k.CreatedAt, k.CreatedBy, boolInt(k.Enabled),
 		strings.Join(k.AllowedIPs, ","), strings.Join(k.AllowedRecipients, ","),
-		k.HourlyLimit, k.PerRecipientHourlyLimit, k.Note, boolInt(k.CallsEnabled), k.CallsHourlyLimit)
+		k.HourlyLimit, k.PerRecipientHourlyLimit, k.Note, boolInt(k.CallsEnabled), k.CallsHourlyLimit, boolInt(k.ChatsEnabled))
 	return err
 }
 
 func (s *store) UpdateKey(k *apiKey) error {
 	res, err := s.db.Exec(`UPDATE api_keys SET name = ?, enabled = ?, allowed_ips = ?, allowed_recipients = ?,
-		hourly_limit = ?, per_recipient_hourly_limit = ?, note = ?, calls_enabled = ?, calls_hourly_limit = ?
-		WHERE id = ? AND deleted_at IS NULL`,
+		hourly_limit = ?, per_recipient_hourly_limit = ?, note = ?, calls_enabled = ?, calls_hourly_limit = ?,
+		chats_enabled = ? WHERE id = ? AND deleted_at IS NULL`,
 		k.Name, boolInt(k.Enabled), strings.Join(k.AllowedIPs, ","), strings.Join(k.AllowedRecipients, ","),
-		k.HourlyLimit, k.PerRecipientHourlyLimit, k.Note, boolInt(k.CallsEnabled), k.CallsHourlyLimit, k.ID)
+		k.HourlyLimit, k.PerRecipientHourlyLimit, k.Note, boolInt(k.CallsEnabled), k.CallsHourlyLimit,
+		boolInt(k.ChatsEnabled), k.ID)
 	return oneRow(res, err)
 }
 

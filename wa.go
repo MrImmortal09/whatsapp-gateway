@@ -33,11 +33,14 @@ type WAState struct {
 	LastError string `json:"last_error"`
 }
 
-// Sender sends WhatsApp messages: the real client, or a fake for tests.
+// Sender sends WhatsApp messages and lists groups: the real client, or a fake for tests.
 type Sender interface {
 	Send(ctx context.Context, to types.JID, text string) (string, error)
 	State() WAState
 	Close()
+	JoinedGroups(ctx context.Context, refresh bool) ([]groupSummary, error)
+	GroupDetails(ctx context.Context, jid types.JID) (*groupSummary, error)
+	RequestOlder(ctx context.Context, waChat types.JID, oldest *chatMessage, count int) error
 }
 
 func sqliteDSN(path string) string {
@@ -52,13 +55,19 @@ type whatsApp struct {
 	client    *whatsmeow.Client
 	container *sqlstore.Container
 	stop      chan struct{}
+	rec       *store // where the messages it sees go; nil when chats aren't kept
 
 	mu        sync.Mutex
 	since     int64
 	lastError string
+
+	groupsMu    sync.Mutex
+	groups      []groupSummary
+	groupsAt    time.Time
+	namedGroups sync.Map // group ID → true, once its name is known or being looked up
 }
 
-func newWhatsApp(ctx context.Context, path string) (*whatsApp, error) {
+func newWhatsApp(ctx context.Context, path string, rec *store) (*whatsApp, error) {
 	container, err := openSessionStore(ctx, path)
 	if err != nil {
 		return nil, err
@@ -68,7 +77,7 @@ func newWhatsApp(ctx context.Context, path string) (*whatsApp, error) {
 		container.Close()
 		return nil, err
 	}
-	w := &whatsApp{container: container, stop: make(chan struct{}), since: nowMs()}
+	w := &whatsApp{container: container, stop: make(chan struct{}), since: nowMs(), rec: rec}
 	w.client = whatsmeow.NewClient(device, waLog.Stdout("WA", "WARN", false))
 	w.client.AddEventHandler(w.onEvent)
 	if w.client.Store.ID == nil {
@@ -122,6 +131,18 @@ func (w *whatsApp) onEvent(evt any) {
 		w.note("another copy of this session connected, so this one stopped: only one may run")
 	case *events.TemporaryBan:
 		w.note(fmt.Sprint("temporarily banned by WhatsApp: ", e))
+	case *events.Message:
+		w.record(e, "")
+	case *events.HistorySync:
+		w.onHistorySync(e)
+	case *events.GroupInfo:
+		if e.Name != nil && w.rec != nil {
+			_ = w.rec.SetChatName(e.JID.String(), e.Name.Name, true)
+		}
+	case *events.JoinedGroup:
+		if w.rec != nil {
+			_ = w.rec.SetChatName(e.JID.String(), e.Name, true)
+		}
 	}
 }
 
@@ -219,8 +240,10 @@ func pair(cfg config) error {
 // fakeSender stands in for WhatsApp in tests and with WA_FAKE=1. A number
 // ending in 0000 fails, to test failures.
 type fakeSender struct {
-	mu   sync.Mutex
-	sent []fakeMessage
+	mu     sync.Mutex
+	sent   []fakeMessage
+	groups []groupSummary
+	asked  []string // the chats RequestOlder was called for
 }
 
 type fakeMessage struct{ To, Text string }
@@ -242,6 +265,31 @@ func (f *fakeSender) State() WAState {
 }
 
 func (f *fakeSender) Close() {}
+
+func (f *fakeSender) JoinedGroups(context.Context, bool) ([]groupSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]groupSummary(nil), f.groups...), nil
+}
+
+func (f *fakeSender) GroupDetails(_ context.Context, jid types.JID) (*groupSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, g := range f.groups {
+		if g.ID == jid.String() {
+			g.Members = []groupMember{{ID: "919876543210@s.whatsapp.net", Number: "919876543210", Name: "Asha", Admin: true}}
+			return &g, nil
+		}
+	}
+	return nil, errGroupUnknown
+}
+
+func (f *fakeSender) RequestOlder(_ context.Context, waChat types.JID, _ *chatMessage, _ int) error {
+	f.mu.Lock()
+	f.asked = append(f.asked, waChat.String())
+	f.mu.Unlock()
+	return nil
+}
 
 func (f *fakeSender) last() fakeMessage {
 	f.mu.Lock()

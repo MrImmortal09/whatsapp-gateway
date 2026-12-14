@@ -1,7 +1,8 @@
 // Command whatsapp-gateway sends WhatsApp messages for other apps through one
-// linked WhatsApp account (whatsmeow). Each app has its own API key, which can
-// be limited to some addresses and recipients and has hourly limits. An admin
-// page shows every key's requests and creates, edits and deletes keys.
+// linked WhatsApp account (whatsmeow), and lets them read its chats and groups.
+// Each app has its own API key, which can be limited to some addresses and
+// recipients and has hourly limits. An admin page shows every key's requests,
+// creates, edits and deletes keys, and shows the account's chats and groups.
 package main
 
 import (
@@ -27,14 +28,14 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 const usage = `whatsapp-gateway: send WhatsApp messages for other apps, one API key per app.
 
   whatsapp-gateway serve            run the server (the default)
   whatsapp-gateway pair             link a phone (stop the service first)
   whatsapp-gateway keys list
-  whatsapp-gateway keys create --name NAME [--ips A,B] [--recipients X,Y] [--hourly N] [--per-recipient N] [--calls N] [--note TEXT]
+  whatsapp-gateway keys create --name NAME [--ips A,B] [--recipients X,Y] [--hourly N] [--per-recipient N] [--calls N] [--chats] [--note TEXT]
   whatsapp-gateway keys import --name NAME --sha256 HEX [the same options]
   whatsapp-gateway keys delete ID
   whatsapp-gateway hash-password    read a password on stdin, print its bcrypt hash
@@ -55,6 +56,7 @@ type config struct {
 	GlobalPerRecipientHourly int
 	MaxTextLength            int
 	RetentionDays            int
+	ChatRetentionDays        int    // how long chats' messages are kept; 0: chats aren't kept
 	CallsSocket              string // whatsapp-calls' socket
 	GlobalCallsHourly        int
 	GlobalCallsPerRecipient  int  // calls an hour to any one number
@@ -90,6 +92,7 @@ func loadConfig() config {
 		GlobalPerRecipientHourly: getenvInt("GLOBAL_PER_RECIPIENT_HOURLY_LIMIT", 60),
 		MaxTextLength:            getenvInt("MAX_TEXT_LENGTH", 16000),
 		RetentionDays:            getenvInt("LOG_RETENTION_DAYS", 90),
+		ChatRetentionDays:        getenvInt("CHAT_RETENTION_DAYS", 30),
 		CallsSocket:              getenv("CALLS_SOCKET", "/run/whatsapp-calls/calls.sock"),
 		GlobalCallsHourly:        getenvInt("GLOBAL_CALLS_HOURLY_LIMIT", 20),
 		GlobalCallsPerRecipient:  getenvInt("GLOBAL_CALLS_PER_RECIPIENT_HOURLY_LIMIT", 5),
@@ -147,7 +150,13 @@ func serve(cfg config) error {
 		log.Print("WA_FAKE=1: nothing is really sent")
 		wa = newFakeSender()
 	} else {
-		w, err := newWhatsApp(ctx, filepath.Join(cfg.DataDir, "session.db"))
+		var rec *store
+		if cfg.ChatRetentionDays > 0 {
+			rec = st
+		} else {
+			log.Print("CHAT_RETENTION_DAYS=0: chats aren't kept")
+		}
+		w, err := newWhatsApp(ctx, filepath.Join(cfg.DataDir, "session.db"), rec)
 		if err != nil {
 			return fmt.Errorf("whatsapp session: %w", err)
 		}
@@ -225,7 +234,7 @@ func keysCommand(cfg config, args []string, out io.Writer) error {
 			return err
 		}
 		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tNAME\tKEY\tENABLED\tFROM\tTO\tLIMITS\tCALLS\tSENT 24H\tLAST USED")
+		fmt.Fprintln(tw, "ID\tNAME\tKEY\tENABLED\tFROM\tTO\tLIMITS\tCALLS\tCHATS\tSENT 24H\tLAST USED")
 		for _, k := range keys {
 			last := "never"
 			if k.LastUsed > 0 {
@@ -235,9 +244,13 @@ func keysCommand(cfg config, args []string, out io.Writer) error {
 			if k.CallsEnabled {
 				calls = fmt.Sprintf("%d/h", k.CallsHourlyLimit)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\t%s\t%d/h, %d/h each\t%s\t%d\t%s\n",
+			chats := "off"
+			if k.ChatsEnabled {
+				chats = "read"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\t%s\t%d/h, %d/h each\t%s\t%s\t%d\t%s\n",
 				k.ID, k.Name, k.Hint, k.Enabled, orAny(k.AllowedIPs), orAny(k.AllowedRecipients),
-				k.HourlyLimit, k.PerRecipientHourlyLimit, calls, k.Sent24h, last)
+				k.HourlyLimit, k.PerRecipientHourlyLimit, calls, chats, k.Sent24h, last)
 		}
 		return tw.Flush()
 
@@ -250,13 +263,14 @@ func keysCommand(cfg config, args []string, out io.Writer) error {
 		perRecip := fs.Int("per-recipient", 10, "messages an hour to any one recipient")
 		note := fs.String("note", "", "a note shown on the admin page")
 		calls := fs.Int("calls", 0, "calls an hour the key may make (default 0: it can't make calls)")
+		chats := fs.Bool("chats", false, "the key may list chats and groups and read their messages")
 		sha := fs.String("sha256", "", "import only: the hex SHA-256 of an existing key")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		callsOn := *calls > 0
 		in := keyInput{Name: *name, AllowedIPs: splitList(*ips), AllowedRecipients: splitList(*recips),
-			HourlyLimit: *hourly, PerRecipientHourlyLimit: *perRecip, Note: *note, CallsEnabled: &callsOn}
+			HourlyLimit: *hourly, PerRecipientHourlyLimit: *perRecip, Note: *note, CallsEnabled: &callsOn, ChatsEnabled: chats}
 		if callsOn {
 			in.CallsHourlyLimit = *calls
 		}

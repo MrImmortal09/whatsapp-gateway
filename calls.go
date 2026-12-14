@@ -283,7 +283,7 @@ func (g *gateway) placeCall(c callRequest) (int64, callSummary, *apiError) {
 	}
 	e.Recipient = jid.String()
 	if jid.Server != types.DefaultUserServer {
-		return refuse(apiError{http.StatusBadRequest, "bad_recipient", "Calls go to one person: give a phone number, not a group"})
+		return refuse(apiError{http.StatusBadRequest, "bad_recipient", "Calls go to one person: give a phone number, not a group or a …@lid chat ID"})
 	}
 	if c.key != nil && len(c.key.AllowedRecipients) > 0 && !contains(c.key.AllowedRecipients, e.Recipient) {
 		return refuse(apiError{http.StatusForbidden, "recipient_not_allowed", "This API key can't call " + e.Recipient})

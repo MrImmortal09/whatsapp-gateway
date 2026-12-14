@@ -56,6 +56,7 @@ func (g *gateway) adminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/events", g.requireAdmin(g.adminEvents))
 	mux.HandleFunc("POST /admin/api/send", g.requireAdmin(g.adminSend))
 	g.callRoutes(mux)
+	g.chatAdminRoutes(mux)
 }
 
 // siteKeyID marks messages sent from the admin page in the log.
@@ -133,6 +134,7 @@ func (g *gateway) adminSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = g.st.FinishLog(id, "sent", http.StatusOK, "", msgID, dur)
+	g.recordSent(jid, msgID, text, "admin page")
 	g.st.AddEvent(ip, "message sent from the admin page", fmt.Sprintf("to %s, %d characters", entry.Recipient, entry.Length))
 	log.Printf("sent from the admin page to …%s, %d characters, %d ms", last4(jid.User), entry.Length, dur)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "message_id": msgID, "to": entry.Recipient})
@@ -262,6 +264,7 @@ func (g *gateway) deliverCode(code, ip string) (via, hint string) {
 		cancel()
 		if sendErr == nil {
 			_ = g.st.FinishLog(id, "sent", 200, "", msgID, time.Since(start).Milliseconds())
+			g.recordSent(jid, msgID, text, "admin sign-in code")
 			return "whatsapp", hint
 		}
 		_ = g.st.FinishLog(id, "failed", 502, sendErr.Error(), "", time.Since(start).Milliseconds())
@@ -377,6 +380,7 @@ func (g *gateway) adminOverview(w http.ResponseWriter, _ *http.Request) {
 		"retention_days": g.cfg.RetentionDays,
 		"admin_phone":    adminHint,
 		"public_origin":  g.cfg.PublicOrigin,
+		"chats":          map[string]int64{"retention_days": int64(g.cfg.ChatRetentionDays), "since": g.st.ChatsSince()},
 	})
 }
 
@@ -399,6 +403,7 @@ type keyInput struct {
 	Enabled                 *bool    `json:"enabled"`
 	CallsEnabled            *bool    `json:"calls_enabled"`      // off unless given; left alone by an edit without it
 	CallsHourlyLimit        int      `json:"calls_hourly_limit"` // default 5; left alone by an edit without it
+	ChatsEnabled            *bool    `json:"chats_enabled"`      // off unless given; left alone by an edit without it
 }
 
 func (in keyInput) validate() (*apiKey, error) {
@@ -438,7 +443,8 @@ func (in keyInput) validate() (*apiKey, error) {
 	}
 	k := &apiKey{ID: newKeyID(), Name: name, CreatedAt: nowMs(), Enabled: true, AllowedIPs: ips,
 		AllowedRecipients: recips, HourlyLimit: in.HourlyLimit, PerRecipientHourlyLimit: in.PerRecipientHourlyLimit, Note: note,
-		CallsEnabled: in.CallsEnabled != nil && *in.CallsEnabled, CallsHourlyLimit: in.CallsHourlyLimit}
+		CallsEnabled: in.CallsEnabled != nil && *in.CallsEnabled, CallsHourlyLimit: in.CallsHourlyLimit,
+		ChatsEnabled: in.ChatsEnabled != nil && *in.ChatsEnabled}
 	if in.Enabled != nil {
 		k.Enabled = *in.Enabled
 	}
@@ -466,7 +472,7 @@ func (g *gateway) adminCreateKey(w http.ResponseWriter, r *http.Request) {
 	if k.CallsEnabled {
 		calls = fmt.Sprintf("calls on (%d an hour)", k.CallsHourlyLimit)
 	}
-	g.st.AddEvent(clientIP(r), "key created", fmt.Sprintf("%s (%s), %s", k.Name, k.ID, calls))
+	g.st.AddEvent(clientIP(r), "key created", fmt.Sprintf("%s (%s), %s, %s", k.Name, k.ID, calls, chatsWord(k.ChatsEnabled)))
 	writeJSON(w, http.StatusCreated, map[string]any{"key": secret, "item": k})
 }
 
@@ -497,6 +503,9 @@ func (g *gateway) adminUpdateKey(w http.ResponseWriter, r *http.Request) {
 	if in.CallsHourlyLimit != 0 {
 		existing.CallsHourlyLimit = k.CallsHourlyLimit
 	}
+	if in.ChatsEnabled != nil {
+		existing.ChatsEnabled = *in.ChatsEnabled
+	}
 	if err := g.st.UpdateKey(existing); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -509,8 +518,16 @@ func (g *gateway) adminUpdateKey(w http.ResponseWriter, r *http.Request) {
 	if existing.CallsEnabled {
 		calls = fmt.Sprintf("calls on (%d an hour)", existing.CallsHourlyLimit)
 	}
-	g.st.AddEvent(clientIP(r), "key changed", fmt.Sprintf("%s (%s), %s, %s", existing.Name, existing.ID, state, calls))
+	g.st.AddEvent(clientIP(r), "key changed", fmt.Sprintf("%s (%s), %s, %s, %s", existing.Name, existing.ID, state, calls,
+		chatsWord(existing.ChatsEnabled)))
 	writeJSON(w, http.StatusOK, map[string]any{"item": existing})
+}
+
+func chatsWord(on bool) string {
+	if on {
+		return "may read chats"
+	}
+	return "chats off"
 }
 
 func (g *gateway) adminDeleteKey(w http.ResponseWriter, r *http.Request) {

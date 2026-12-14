@@ -188,6 +188,8 @@ async function loadOverview() {
     stat('log kept', o.retention_days + ' days', 'version ' + o.version),
   );
   state.origin = o.public_origin;
+  state.chatRetention = o.chats ? o.chats.retention_days : 0;
+  state.chatsSince = o.chats ? o.chats.since : 0;
   state.maxText = o.limits.max_text_length;
   $('#call-limits').textContent = o.limits.global_calls_hourly + ' an hour, ' + o.limits.global_calls_per_recipient_hourly + ' to one number';
   $('#send-from').textContent = wa.number ? ' (+' + wa.number + ')' : '';
@@ -231,7 +233,8 @@ function renderKeys() {
       el('td', { class: 'num' }, String(k.sent_24h), k.calls_24h ? el('div', { class: 'small muted', text: k.calls_24h + ' calls' }) : null),
       el('td', { class: 'num', text: k.failed_24h + ' / ' + k.rejected_24h }),
       el('td', { class: 'small' }, el('div', { text: k.hourly_limit + ' an hour, ' + k.per_recipient_hourly_limit + ' to one recipient' }),
-        k.calls_enabled ? el('div', null, badge('Calls on', 'ok'), ' ' + k.calls_hourly_limit + ' an hour') : el('div', { class: 'muted', text: 'Calls off' })),
+        k.calls_enabled ? el('div', null, badge('Calls on', 'ok'), ' ' + k.calls_hourly_limit + ' an hour') : el('div', { class: 'muted', text: 'Calls off' }),
+        k.chats_enabled ? el('div', null, badge('Reads chats', 'ok')) : el('div', { class: 'muted', text: 'Chats off' })),
       el('td', null, restrict),
       el('td', { class: 'small', title: fmtTime(k.last_used), text: ago(k.last_used) }),
       el('td', null, actions));
@@ -253,6 +256,7 @@ function openKeyDialog(k) {
   $('#k-per').value = k ? k.per_recipient_hourly_limit : 10;
   $('#k-note').value = k ? k.note : '';
   $('#k-calls').checked = k ? k.calls_enabled : false;
+  $('#k-chats').checked = k ? k.chats_enabled : false;
   $('#k-calls-hourly').value = k ? k.calls_hourly_limit : 5;
   $('#k-enabled').checked = k ? k.enabled : true;
   $('#k-enabled-row').hidden = !k;
@@ -272,6 +276,7 @@ function keyBody(enabled) {
     enabled,
     calls_enabled: $('#k-calls').checked,
     calls_hourly_limit: Number($('#k-calls-hourly').value),
+    chats_enabled: $('#k-chats').checked,
   };
 }
 
@@ -322,7 +327,7 @@ async function toggleKey(k) {
     await api('PUT', 'keys/' + encodeURIComponent(k.id), {
       name: k.name, allowed_ips: k.allowed_ips, allowed_recipients: k.allowed_recipients,
       hourly_limit: k.hourly_limit, per_recipient_hourly_limit: k.per_recipient_hourly_limit, note: k.note, enabled: !k.enabled,
-      calls_enabled: k.calls_enabled, calls_hourly_limit: k.calls_hourly_limit,
+      calls_enabled: k.calls_enabled, calls_hourly_limit: k.calls_hourly_limit, chats_enabled: k.chats_enabled,
     });
     await loadKeys();
   } catch (e) { alertError(e); }
@@ -381,6 +386,7 @@ async function loadLogs(reset) {
       e.error ? el('div', { class: detailClass(e), text: e.error }) : null);
     let msg = el('div', { class: 'small muted', text: e.endpoint });
     if (e.kind === 'send') msg = el('div', null, el('div', { class: 'preview', text: e.preview || '' }), el('div', { class: 'small muted', text: e.length + ' characters' + (e.message_id ? ' · id ' + e.message_id : '') }));
+    if (e.kind === 'read') msg = el('div', null, el('div', { class: 'preview', text: e.preview || 'read' }), el('div', { class: 'small muted', text: e.endpoint }));
     if (e.kind === 'call') msg = el('div', null, el('div', { class: 'preview', text: 'Call: ' + (e.preview || '') }), el('div', { class: 'small muted', text: (e.talk_ms ? 'talked ' + fmtDuration(e.talk_ms) : '') + (e.message_id ? (e.talk_ms ? ' · ' : '') + 'call ' + e.message_id : '') }));
     return el('tr', null,
       el('td', { class: 'small nowrap', text: fmtTime(e.ts) }),
@@ -946,10 +952,455 @@ async function loadEvents() {
 
 function renderDocs() {
   const base = state.origin || location.origin;
+  $('#doc-chats').textContent = '# Every group the number is in\ncurl ' + base + '/v1/groups -H "Authorization: Bearer wag_…"\n# {"ok": true, "groups": [{"id": "120363…@g.us", "name": "Team", "participants": 12, "can_send": true, …}]}\n\n' +
+    '# Send to a group: its id is the "to"\ncurl -X POST ' + base + '/v1/messages \\\n  -H "Authorization: Bearer wag_…" -H "Content-Type: application/json" \\\n  -d \'{"to": "120363…@g.us", "text": "Deploy finished"}\'\n\n' +
+    '# Recent chats, and one chat\'s last 20 messages\ncurl "' + base + '/v1/chats?limit=20" -H "Authorization: Bearer wag_…"\ncurl "' + base + '/v1/chats/120363…@g.us/messages?limit=20" -H "Authorization: Bearer wag_…"\n' +
+    '# {"ok": true, "chat": {…}, "messages": [{"id": 812, "ts": 1765000000000, "from_me": false, "sender_name": "Asha", "kind": "text", "text": "On my way"}], "has_more": true}';
+  $('#doc-ts').textContent = tsExample(base);
+  $('#doc-retention').textContent = String(state.chatRetention || 30);
+  $('#doc-since').textContent = state.chatsSince ? fmtTime(state.chatsSince) : 'now on';
   $('#doc-send').textContent = 'curl -X POST ' + base + '/v1/messages \\\n  -H "Authorization: Bearer wag_…" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"to": "919876543210", "text": "Your code is 123456"}\'';
   $('#doc-status').textContent = 'curl ' + base + '/v1/status -H "Authorization: Bearer wag_…"\n# {"ok": true, "connected": true}';
   $('#doc-call').textContent = 'curl -X POST ' + base + '/v1/calls \\\n  -H "Authorization: Bearer wag_…" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"to": "919876543210", "text": "The server is down"}\'\n# 202 {"ok": true, "id": 42, "call_id": "…", "status": "calling"}\n\ncurl ' + base + '/v1/calls/42 -H "Authorization: Bearer wag_…"\n# {"ok": true, "status": "answered", "detail": "they hung up", "talk_seconds": 9, …}';
 }
+
+function tsExample(base) {
+  return `// whatsapp-gateway.ts: a small client for the WhatsApp gateway (Node 18+, Deno or Bun).
+// Keep the key on your server (an environment variable), never in a browser or an app.
+const BASE = "${base}";
+const KEY = process.env.WA_GATEWAY_KEY!; // wag_…, from the admin page's API keys tab
+
+export interface Chat {
+  id: string; // use it as \`to\`: "919876543210@s.whatsapp.net", "120363…@g.us" or "…@lid"
+  name: string;
+  type: "person" | "group";
+  number?: string;
+  last_ts: number; // Unix ms
+  last_text: string;
+  last_from_me: boolean;
+  last_sender: string;
+}
+
+export interface Group {
+  id: string;
+  name: string;
+  topic: string;
+  participants: number;
+  is_admin: boolean;
+  announce_only: boolean; // only admins may write
+  can_send: boolean;
+  community: boolean;
+  last_ts: number;
+  last_text: string;
+  members?: { id: string; number?: string; name: string; admin: boolean }[];
+}
+
+export interface Message {
+  id: number; // the cursor for \`before\` and \`after\`
+  message_id: string;
+  chat: string;
+  ts: number; // Unix ms
+  from_me: boolean;
+  sender: string;
+  sender_name: string;
+  kind: "text" | "image" | "video" | "gif" | "audio" | "voice" | "document" | "sticker"
+    | "location" | "contact" | "poll" | "event" | "invite" | "other";
+  text: string; // the text, or a photo's caption
+  media: string; // a file name, a length, coordinates
+  quote: string; // the start of the message it replies to
+  via: string; // set when the gateway sent it (digits are hidden then)
+  edited: boolean;
+  deleted: boolean;
+}
+
+export class GatewayError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function wa<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(BASE + path, {
+    ...init,
+    headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json", ...init.headers },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.ok === false) throw new GatewayError(res.status, body.code ?? "http_" + res.status, body.error ?? res.statusText);
+  return body as T;
+}
+
+const query = (params: Record<string, string | number | undefined>) =>
+  new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString();
+
+/** Sends a text to a number ("919876543210"), a group ("120363…@g.us") or any chat's id. */
+export const sendMessage = (to: string, text: string) =>
+  wa<{ ok: true; id: number; message_id: string; to: string }>("/v1/messages", {
+    method: "POST",
+    body: JSON.stringify({ to, text }),
+  });
+
+/** Every group the gateway's number is in. */
+export const listGroups = () => wa<{ groups: Group[] }>("/v1/groups").then((r) => r.groups);
+
+/** One group, with its members. */
+export const getGroup = (id: string) =>
+  wa<{ group: Group }>(\`/v1/groups/\${encodeURIComponent(id)}\`).then((r) => r.group);
+
+/** Chats with messages kept, the most recent first. */
+export const listChats = (opts: { type?: "person" | "group"; q?: string; limit?: number } = {}) =>
+  wa<{ chats: Chat[] }>("/v1/chats?" + query(opts)).then((r) => r.chats);
+
+/** A chat's messages, oldest first: the newest ones, or \`before\` / \`after\` a message's id. */
+export const readMessages = (chat: string, opts: { limit?: number; before?: number; after?: number } = {}) =>
+  wa<{ chat: Chat; messages: Message[]; has_more: boolean }>(
+    \`/v1/chats/\${encodeURIComponent(chat)}/messages?\${query(opts)}\`,
+  );
+
+// ---- Examples ----
+
+// Send to a group, found by its name.
+const groups = await listGroups();
+const team = groups.find((g) => g.name === "Team");
+if (!team) throw new Error("not in a group called Team");
+if (team.can_send) await sendMessage(team.id, "Deploy finished ✅");
+
+// Read its last 20 messages.
+const { messages } = await readMessages(team.id, { limit: 20 });
+for (const m of messages) {
+  const who = m.from_me ? "me" : m.sender_name || m.sender;
+  console.log(new Date(m.ts).toLocaleString(), who + ":", m.text || \`[\${m.kind}] \${m.media}\`);
+}
+
+// The 10 most recent chats with people.
+for (const c of await listChats({ type: "person", limit: 10 })) {
+  console.log(c.name || c.number, "·", c.last_text);
+}
+
+// Watch the group for new messages, and answer "ping".
+let after = messages.at(-1)?.id ?? 0;
+setInterval(async () => {
+  const r = await readMessages(team.id, { after });
+  for (const m of r.messages) {
+    after = Math.max(after, m.id);
+    if (!m.from_me && m.text.trim().toLowerCase() === "ping") await sendMessage(team.id, "pong");
+  }
+}, 15_000);
+`;
+}
+
+$('#doc-ts-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('#doc-ts').textContent);
+    $('#doc-ts-copy').textContent = 'Copied';
+  } catch (_) {
+    $('#doc-ts-copy').textContent = 'Select it and copy';
+  }
+  setTimeout(() => { $('#doc-ts-copy').textContent = 'Copy'; }, 2000);
+});
+
+// ---- chats and groups ----
+
+const chat = { list: 'recent', recent: [], groups: null, groupsAt: 0, groupsError: '', open: null, msgs: new Map(), maxId: 0, noOlder: false, poll: 0, since: 0, retention: 0, busy: false };
+
+const KIND = {
+  image: '📷 Photo', video: '🎥 Video', gif: 'GIF', audio: '🎵 Audio', voice: '🎤 Voice message', document: '📄 Document',
+  sticker: 'Sticker', location: '📍 Location', contact: '👤 Contact', poll: '📊 Poll', event: '📅 Event', invite: 'Group invitation', other: 'Message',
+};
+
+function chatsTabOpen() { return !$('#app').hidden && !$('#tab-chats').hidden; }
+
+function chatTitle(c) { return c.name || (c.type === 'group' ? 'Unnamed group' : fmtRecipient(c.id)); }
+
+function shortTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (now - d < 6 * 86400000) return d.toLocaleDateString(undefined, { weekday: 'short' });
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+async function loadChatList(refreshGroups) {
+  if (chat.list === 'recent') {
+    const r = await api('GET', 'chats?' + new URLSearchParams({ q: $('#chat-search').value.trim(), limit: '300' }).toString());
+    chat.recent = r.items;
+    chat.since = r.recording_since;
+    chat.retention = r.retention_days;
+  }
+  if (refreshGroups || chat.groups === null || (chat.list === 'groups' && Date.now() - chat.groupsAt > 60000)) {
+    try {
+      const r = await api('GET', 'groups' + (refreshGroups ? '?refresh=1' : ''));
+      chat.groups = r.items;
+      chat.groupsError = '';
+    } catch (e) {
+      chat.groupsError = e.message;
+      if (!chat.groups) chat.groups = [];
+    }
+    chat.groupsAt = Date.now();
+  }
+  renderChatList();
+}
+
+function groupSub(gr) {
+  const parts = [gr.participants + ' members'];
+  if (gr.community) parts.push('community');
+  else if (!gr.can_send) parts.push('only admins write');
+  if (gr.is_admin) parts.push('you\'re an admin');
+  return parts.join(' · ');
+}
+
+function renderChatList() {
+  $('#groups-count').textContent = chat.groups && chat.groups.length ? '(' + chat.groups.length + ')' : '';
+  const q = $('#chat-search').value.trim().toLowerCase();
+  let items;
+  if (chat.list === 'recent') {
+    items = chat.recent.map((c) => {
+      const gr = c.type === 'group' && chat.groups ? chat.groups.find((x) => x.id === c.id) : null;
+      return {
+        id: c.id, type: c.type, title: gr && gr.name ? gr.name : chatTitle(c), ts: c.last_ts, last: c.last_text, group: gr,
+        sub: c.type === 'person' && c.name ? fmtRecipient(c.id) : '',
+        lastSender: c.last_from_me ? 'You' : (c.type === 'group' ? c.last_sender : ''),
+      };
+    });
+  } else {
+    items = (chat.groups || []).filter((gr) => !q || (gr.name || '').toLowerCase().includes(q) || gr.id.includes(q)).map((gr) => ({
+      id: gr.id, type: 'group', title: gr.name || 'Unnamed group', ts: gr.last_ts, last: gr.last_text, group: gr, sub: groupSub(gr),
+      lastSender: gr.last_sender,
+    }));
+  }
+  const list = $('#chat-list');
+  if (!items.length) {
+    const empty = chat.list === 'recent'
+      ? (q ? 'No chat matches.' : 'No chat yet: they show up here as messages come and go.')
+      : (chat.groupsError || (q ? 'No group matches.' : 'This number isn\'t in any group.'));
+    list.replaceChildren(el('li', { class: 'chat-none small muted', text: empty }));
+  } else {
+    list.replaceChildren(...items.map((it) => el('li', null, el('button', {
+      type: 'button', class: 'chat-item' + (chat.open && chat.open.id === it.id ? ' active' : ''), onclick: () => openChat(it).catch(alertError),
+    },
+    el('div', { class: 'chat-item-top' }, el('span', { class: 'chat-item-name', text: it.title }), el('span', { class: 'small muted nowrap', text: shortTime(it.ts) })),
+    it.sub ? el('div', { class: 'small muted', text: it.sub }) : null,
+    it.last ? el('div', { class: 'chat-item-last small muted', text: (it.lastSender ? it.lastSender + ': ' : '') + it.last }) : null))));
+  }
+  let note;
+  if (chat.list === 'groups') note = chat.groupsError ? '' : 'Every group this number is in, from WhatsApp. Open one to read and write.';
+  else if (chat.since) note = 'Messages the gateway has seen since ' + fmtTime(chat.since) + ', kept ' + chat.retention + ' days. Older ones: open a chat and ask the phone.';
+  else if (chat.retention === 0) note = 'Chats aren\'t kept (CHAT_RETENTION_DAYS=0).';
+  else note = 'Chats appear from the first message the gateway sees, from now on, and are kept ' + chat.retention + ' days.';
+  $('#chat-list-note').textContent = note;
+}
+
+async function openChat(it) {
+  const gr = it.group || (it.type === 'group' && chat.groups ? chat.groups.find((x) => x.id === it.id) : null);
+  chat.open = { id: it.id, type: it.type, title: it.title, group: gr };
+  chat.msgs = new Map();
+  chat.maxId = 0;
+  chat.noOlder = false;
+  $('#chat-empty').hidden = true;
+  $('#chat-view').hidden = false;
+  $('#chat-name').textContent = it.title;
+  $('#chat-sub').textContent = it.type === 'group' ? (gr ? groupSub(gr) + ' · ' : '') + it.id : fmtRecipient(it.id) + (it.id.endsWith('@lid') ? ' (WhatsApp hides this number)' : '');
+  $('#chat-members').hidden = true;
+  $('#chat-members-btn').hidden = it.type !== 'group';
+  $('#chat-copy').textContent = 'Copy chat ID';
+  $('#chat-older-note').textContent = '';
+  $('#chat-error').textContent = '';
+  const canSend = !gr || gr.can_send;
+  $('#chat-text').disabled = !canSend;
+  $('#chat-send').disabled = !canSend;
+  $('#chat-note').textContent = canSend
+    ? 'Sent from the gateway\'s number, within its limits; the log shows it as "admin page".'
+    : (gr && gr.community ? 'A community itself takes no messages: write in one of its groups.' : 'Only admins can write in this group.');
+  $('#chat-items').replaceChildren();
+  renderChatList();
+  await loadMessages('initial');
+  $('#chat-text').focus();
+}
+
+// mode: initial (the newest page), older (the page before), new (stored since), latest (the newest
+// page again, to catch edits and deletions).
+async function loadMessages(mode) {
+  if (!chat.open) return;
+  const id = chat.open.id;
+  const p = new URLSearchParams({ limit: '50' });
+  if (mode === 'older') {
+    const sorted = sortedMessages();
+    if (!sorted.length) return;
+    p.set('before', String(sorted[0].id));
+  }
+  if (mode === 'new') {
+    if (!chat.maxId) return;
+    p.set('after', String(chat.maxId));
+    p.set('limit', '200');
+  }
+  const r = await api('GET', 'chats/' + encodeURIComponent(id) + '/messages?' + p.toString());
+  if (!chat.open || chat.open.id !== id) return;
+  const scroller = $('#chat-scroll');
+  const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
+  const height = scroller.scrollHeight;
+  let added = 0;
+  for (const m of r.items) {
+    const old = chat.msgs.get(m.id);
+    if (!old || old.text !== m.text || old.deleted !== m.deleted || old.edited !== m.edited) added++;
+    chat.msgs.set(m.id, m);
+    chat.maxId = Math.max(chat.maxId, m.id);
+  }
+  if (mode === 'initial' || mode === 'older') chat.noOlder = !r.has_more;
+  if (!added && mode !== 'initial') return;
+  renderMessages();
+  if (mode === 'initial' || (atBottom && mode !== 'older')) scroller.scrollTop = scroller.scrollHeight;
+  else if (mode === 'older') scroller.scrollTop = scroller.scrollHeight - height;
+}
+
+function sortedMessages() { return [...chat.msgs.values()].sort((a, b) => a.ts - b.ts || a.id - b.id); }
+
+function renderMessages() {
+  const sorted = sortedMessages();
+  const nodes = [];
+  let day = '';
+  for (const m of sorted) {
+    const d = new Date(m.ts).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    if (d !== day) {
+      nodes.push(el('div', { class: 'day', text: d }));
+      day = d;
+    }
+    nodes.push(renderMessage(m));
+  }
+  if (!sorted.length) nodes.push(el('p', { class: 'small muted chat-nothing', text: 'No message of this chat is kept yet. New ones show up here as they come, and you can write first.' }));
+  $('#chat-items').replaceChildren(...nodes);
+  $('#chat-older').hidden = chat.noOlder || !sorted.length;
+  $('#chat-phone').hidden = !chat.noOlder || !sorted.length;
+}
+
+function renderMessage(m) {
+  const inGroup = chat.open && chat.open.type === 'group';
+  const label = KIND[m.kind];
+  const body = m.deleted
+    ? el('div', { class: 'msg-text muted', text: 'This message was deleted' })
+    : el('div', null,
+      m.quote ? el('div', { class: 'msg-quote small', text: m.quote }) : null,
+      label ? el('div', { class: 'msg-kind small', text: label + (m.media ? ' · ' + m.media : '') }) : null,
+      m.text ? el('div', { class: 'msg-text', text: m.text }) : null);
+  const meta = [];
+  if (m.via) meta.push('through the gateway (' + m.via + '), digits hidden');
+  if (m.edited) meta.push('edited');
+  meta.push(new Date(m.ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+  return el('div', { class: 'msg ' + (m.from_me ? 'me' : 'them') },
+    inGroup && !m.from_me ? el('div', { class: 'msg-who', text: m.sender_name || fmtRecipient(m.sender) }) : null,
+    body,
+    el('div', { class: 'msg-meta', text: meta.join(' · ') }));
+}
+
+async function pollChats() {
+  if (chat.busy) return;
+  chat.busy = true;
+  try {
+    await loadChatList(false);
+    if (chat.open) {
+      await loadMessages('new');
+      await loadMessages('latest');
+    }
+  } finally {
+    chat.busy = false;
+  }
+}
+
+function startChatPoll() {
+  stopChatPoll();
+  chat.poll = setInterval(() => { if (!document.hidden && chatsTabOpen()) pollChats().catch(() => {}); }, 5000);
+}
+
+function stopChatPoll() { clearInterval(chat.poll); }
+
+for (const b of document.querySelectorAll('.seg button')) {
+  b.addEventListener('click', () => {
+    chat.list = b.dataset.list;
+    for (const x of document.querySelectorAll('.seg button')) x.classList.toggle('active', x === b);
+    loadChatList(false).catch(alertError);
+  });
+}
+
+let chatSearchTimer = 0;
+$('#chat-search').addEventListener('input', () => {
+  clearTimeout(chatSearchTimer);
+  chatSearchTimer = setTimeout(() => (chat.list === 'groups' ? renderChatList() : loadChatList(false).catch(alertError)), 250);
+});
+$('#chat-refresh').addEventListener('click', () => loadChatList(true).catch(alertError));
+$('#chat-older').addEventListener('click', () => loadMessages('older').catch(alertError));
+
+$('#chat-phone').addEventListener('click', async () => {
+  const button = $('#chat-phone');
+  button.disabled = true;
+  try {
+    await api('POST', 'chats/' + encodeURIComponent(chat.open.id) + '/older');
+    $('#chat-older-note').textContent = 'Asked your phone for up to 50 older messages. If it\'s online, they show up here within a minute.';
+  } catch (e) {
+    $('#chat-older-note').textContent = e.message;
+  }
+  setTimeout(() => { button.disabled = false; }, 15000);
+});
+
+$('#chat-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(chat.open.id);
+    $('#chat-copy').textContent = 'Copied';
+  } catch (_) {
+    window.prompt('Chat ID', chat.open.id);
+  }
+});
+
+$('#chat-members-btn').addEventListener('click', async () => {
+  const box = $('#chat-members');
+  if (!box.hidden) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren(el('p', { class: 'small muted', text: 'Loading the members…' }));
+  try {
+    const gr = (await api('GET', 'groups/' + encodeURIComponent(chat.open.id))).item;
+    box.replaceChildren(el('div', null,
+      gr.topic ? el('p', { class: 'small group-topic', text: gr.topic }) : null,
+      el('ul', { class: 'members' }, ...(gr.members || []).map((m) => el('li', null,
+        el('span', { text: m.name || fmtRecipient(m.id) }),
+        m.number && m.name ? el('span', { class: 'small muted', text: ' +' + m.number }) : null,
+        m.admin ? badge(m.super_admin ? 'Owner' : 'Admin', 'ok') : null)))));
+  } catch (e) {
+    box.replaceChildren(el('p', { class: 'error', text: e.message }));
+  }
+});
+
+$('#chat-text').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    $('#chat-form').requestSubmit();
+  }
+});
+
+$('#chat-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const text = $('#chat-text').value;
+  if (!chat.open || !text.trim()) return;
+  $('#chat-error').textContent = '';
+  const button = $('#chat-send');
+  button.disabled = true;
+  try {
+    await api('POST', 'send', { to: chat.open.id, text });
+    $('#chat-text').value = '';
+    if (chat.maxId) await loadMessages('new'); else await loadMessages('initial');
+    $('#chat-scroll').scrollTop = $('#chat-scroll').scrollHeight;
+    loadChatList(false).catch(() => {});
+  } catch (e) {
+    $('#chat-error').textContent = e.message;
+  } finally {
+    button.disabled = false;
+    $('#chat-text').focus();
+  }
+});
 
 // ---- tabs ----
 
@@ -959,6 +1410,7 @@ function switchTab(name) {
   if (name === 'logs') loadLogs(true).catch(alertError);
   if (name === 'send') { loadSent().catch(alertError); $('#s-to').focus(); }
   clearTimeout(state.devicePoll);
+  if (name === 'chats') { loadChatList(false).catch(alertError); startChatPoll(); } else stopChatPoll();
   if (name === 'calls') { loadDevice(); loadVoice(); loadCalls().catch(alertError); }
   if (name === 'events') loadEvents().catch(alertError);
   if (name === 'keys') loadKeys().catch(alertError);

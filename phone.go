@@ -9,11 +9,15 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-var groupID = regexp.MustCompile(`^[0-9]+(-[0-9]+)?$`)
+var (
+	groupID = regexp.MustCompile(`^[0-9]+(-[0-9]+)?$`)
+	lidID   = regexp.MustCompile(`^[0-9]{1,20}$`)
+)
 
 // normalizeRecipient accepts a phone number ("+91 98765 43210", "919876543210",
 // or "9876543210", which is taken as Indian) or a chat ID ("…@c.us",
-// "…@s.whatsapp.net" or a group's "…@g.us").
+// "…@s.whatsapp.net", a group's "…@g.us", or "…@lid", the hidden ID WhatsApp
+// gives some chats instead of the number).
 func normalizeRecipient(raw string) (types.JID, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -33,8 +37,13 @@ func normalizeRecipient(raw string) (types.JID, error) {
 				return types.JID{}, fmt.Errorf("%q isn't a valid group ID", s)
 			}
 			return types.NewJID(user, types.GroupServer), nil
+		case types.HiddenUserServer:
+			if !lidID.MatchString(user) {
+				return types.JID{}, fmt.Errorf("%q isn't a valid chat ID", s)
+			}
+			return types.NewJID(user, types.HiddenUserServer), nil
 		default:
-			return types.JID{}, fmt.Errorf("can't send to %q: use a phone number, …@c.us, …@s.whatsapp.net or …@g.us", s)
+			return types.JID{}, fmt.Errorf("can't send to %q: use a phone number, …@c.us, …@s.whatsapp.net, …@g.us or …@lid", s)
 		}
 	}
 	n, err := normalizeNumber(s)
