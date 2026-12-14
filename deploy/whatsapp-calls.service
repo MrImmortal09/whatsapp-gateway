@@ -1,0 +1,60 @@
+[Unit]
+Description=WhatsApp calls (Baileys + baileys-voip): places WhatsApp calls for the WhatsApp gateway, from a second linked device
+Documentation=file:///home/ubuntu/whatsapp-gateway/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wa-calls
+Group=wa-calls
+Environment=NODE_ENV=production
+Environment=HOME=/var/lib/whatsapp-calls
+Environment=CALLS_SOCKET=/run/whatsapp-calls/calls.sock
+# The socket is wa-calls:wa-calls 660 in a 750 folder; only the gateway's user (wa-gateway) is
+# also in group wa-calls. Not group wa-gateway: nginx's www-data is in that one.
+Environment=CALLS_SOCKET_GROUP=wa-calls
+Environment=CALLS_STATE=/var/lib/whatsapp-calls
+Environment=FFMPEG_PATH=/usr/bin/ffmpeg
+ExecStart=/usr/local/bin/node /opt/whatsapp-calls/current/server.mjs
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+# State: the linked device's keys (Baileys' auth files).
+StateDirectory=whatsapp-calls
+StateDirectoryMode=0700
+RuntimeDirectory=whatsapp-calls
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# Sandbox: its own state, WhatsApp over HTTPS and its media relays over UDP, espeak-ng and ffmpeg.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Not MemoryDenyWriteExecute: V8's JIT and WebAssembly need it off.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# A refused system call fails with EPERM rather than killing node.
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

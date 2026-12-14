@@ -1,0 +1,11 @@
+# The binary, and the databases if it's run from here (they hold the WhatsApp session and messages)
+/whatsapp-gateway
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+calls/node_modules/
+# Machine-specific, during a move only
+deploy/nginx-forward-from-old-whatsapp-machine

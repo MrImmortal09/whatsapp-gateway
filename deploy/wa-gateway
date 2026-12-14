@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs whatsapp-gateway's commands (keys, pair, hash-password) as its service
+# user, with its data folder. Install as /usr/local/sbin/wa-gateway; run with sudo:
+#   sudo wa-gateway keys list
+#   sudo wa-gateway keys create --name my-app --ips 203.0.113.7
+#   sudo wa-gateway pair        (stop the service first)
+set -eu
+[ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
+exec setpriv --reuid=wa-gateway --regid=wa-gateway --init-groups --inh-caps=-all \
+    env -i PATH=/usr/bin:/bin DATA_DIR=/var/lib/whatsapp-gateway \
+    /opt/whatsapp-gateway/current/whatsapp-gateway "$@"

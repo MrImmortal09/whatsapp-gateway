@@ -1,0 +1,70 @@
+# The WhatsApp gateway (whatsapp-gateway.service), at two addresses:
+#  - msg.axiosiiitl.dev, the main one, behind Cloudflare (orange cloud);
+#  - api.whatsapp.axiosiiitl.dev, the old one, DNS only. Cloudflare's free certificate doesn't
+#    cover a name two levels deep, so it can't go behind Cloudflare.
+# Both serve the same thing, from /etc/nginx/snippets/whatsapp-gateway.conf.
+# The gateway listens on a Unix socket only nginx can reach (www-data is in group wa-gateway).
+limit_req_zone $binary_remote_addr zone=wa_gateway_api:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=wa_gateway_login:1m rate=10r/m;
+
+upstream wa_gateway {
+    server unix:/run/whatsapp-gateway/gateway.sock;
+}
+
+# For the admin page's call audio (a WebSocket); other requests get no Connection header.
+map $http_upgrade $wa_gateway_connection {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name msg.axiosiiitl.dev api.whatsapp.axiosiiitl.dev;
+    server_tokens off;
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name msg.axiosiiitl.dev;
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/msg.axiosiiitl.dev/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/msg.axiosiiitl.dev/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # Behind Cloudflare: take the caller's address from CF-Connecting-IP, but only on requests
+    # that come from Cloudflare's own ranges. Keys limited to addresses depend on this.
+    include /etc/nginx/snippets/cloudflare-real-ip.conf;
+
+    include /etc/nginx/snippets/whatsapp-gateway.conf;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name api.whatsapp.axiosiiitl.dev;
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/api.whatsapp.axiosiiitl.dev/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.whatsapp.axiosiiitl.dev/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # While the gateway moves to another machine, the old one can forward callers that still
+    # resolve the old address, with their address in X-Real-IP; trust it from there only:
+    #   set_real_ip_from <the old machine's address>;
+    #   real_ip_header X-Real-IP;
+
+    include /etc/nginx/snippets/whatsapp-gateway.conf;
+}

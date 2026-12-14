@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>WhatsApp gateway · admin</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">WhatsApp gateway</div>
+  <div id="wa-status" class="pill" hidden></div>
+  <span class="spacer"></span>
+  <button id="logout" class="ghost" type="button" hidden>Sign out</button>
+</header>
+
+<main>
+  <section id="loading" class="card narrow"><p class="muted">Loading…</p></section>
+
+  <section id="login" class="card narrow" hidden>
+    <h1>Sign in</h1>
+    <form id="login-form">
+      <label>Admin password
+        <input type="password" id="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">Continue</button>
+    </form>
+    <form id="code-form" hidden>
+      <p id="code-hint" class="muted"></p>
+      <label>Code
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      </label>
+      <div class="actions">
+        <button type="button" id="code-back" class="ghost">Start again</button>
+        <button type="submit">Sign in</button>
+      </div>
+    </form>
+    <p id="login-error" class="error" role="alert"></p>
+  </section>
+
+  <section id="app" hidden>
+    <div class="stats" id="stats"></div>
+    <div id="wa-problem" class="notice" hidden></div>
+
+    <nav class="tabs" role="tablist">
+      <button type="button" data-tab="keys" class="active">API keys</button>
+      <button type="button" data-tab="send">Send a message</button>
+      <button type="button" data-tab="calls">Calls</button>
+      <button type="button" data-tab="logs">Logs</button>
+      <button type="button" data-tab="events">Admin activity</button>
+      <button type="button" data-tab="docs">How apps call it</button>
+    </nav>
+
+    <div id="tab-keys" class="tab">
+      <div class="bar">
+        <h2>API keys</h2>
+        <label class="check"><input type="checkbox" id="show-deleted"> Show deleted</label>
+        <span class="spacer"></span>
+        <button type="button" id="new-key">New key</button>
+      </div>
+      <div class="table-wrap">
+        <table id="keys-table">
+          <thead><tr>
+            <th>Name</th><th>Key</th><th>Status</th><th class="num">Sent, 24 h</th>
+            <th class="num">Failed / refused</th><th>Limits</th><th>Restricted to</th><th>Last used</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="tab-send" class="tab" hidden>
+      <div class="send-grid">
+        <form id="send-form" class="card">
+          <h2>Send a message</h2>
+          <p class="small muted">From the gateway's WhatsApp number<span id="send-from"></span>. It counts toward the gateway's
+            limits, and the log shows it as "admin page".</p>
+          <label>To
+            <input id="s-to" required maxlength="64" autocomplete="off" spellcheck="false"
+              placeholder="919876543210, +91 98765 43210, or a group's …@g.us">
+          </label>
+          <label>Message
+            <textarea id="s-text" rows="6" required></textarea>
+          </label>
+          <div class="actions">
+            <span id="s-count" class="small muted"></span>
+            <span class="spacer"></span>
+            <button type="submit" id="s-send">Send</button>
+          </div>
+          <p id="send-error" class="error" role="alert"></p>
+          <p id="send-ok" class="ok-text" role="status"></p>
+        </form>
+        <div>
+          <div class="bar"><h2>Sent from this page</h2><span class="spacer"></span>
+            <button type="button" id="send-refresh" class="ghost">Refresh</button></div>
+          <div class="table-wrap">
+            <table id="sent-table">
+              <thead><tr><th>Time</th><th>To</th><th>Result</th><th>Message (digits hidden)</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-calls" class="tab" hidden>
+      <section id="device" class="card device">
+        <div class="bar"><h2>Calls device</h2><span id="device-pill" class="pill"></span><span class="spacer"></span>
+          <button type="button" id="device-unlink" class="ghost" hidden>Unlink</button></div>
+        <p id="device-text" class="muted"></p>
+        <div id="device-link" hidden>
+          <div class="actions start">
+            <button type="button" id="device-qr-btn">Link with a QR code</button>
+            <button type="button" id="device-code-btn" class="ghost">Link with a phone number</button>
+          </div>
+        </div>
+        <div id="device-qr" class="qr-wrap" hidden>
+          <img id="device-qr-img" alt="QR code to link the calls device">
+          <ol class="small">
+            <li>On the phone with this WhatsApp number, open <b>Settings → Linked devices</b>.</li>
+            <li>Tap <b>Link a device</b> and scan this code. It refreshes by itself.</li>
+          </ol>
+        </div>
+        <form id="device-code-form" class="inline-form" hidden>
+          <label>This WhatsApp number, with country code
+            <input id="device-phone" inputmode="tel" autocomplete="off" placeholder="919876543210" required>
+          </label>
+          <button type="submit">Get a code</button>
+        </form>
+        <p id="device-code" class="pairing" hidden></p>
+        <p id="device-error" class="error" role="alert"></p>
+      </section>
+
+      <section id="voice" class="card voice">
+        <div class="bar"><h2>Voice for read-out calls</h2><span id="voice-pill" class="pill"></span></div>
+        <p id="voice-text" class="muted"></p>
+        <p id="voice-usage" class="small"></p>
+        <div id="voice-saved" class="saved-key small" hidden>
+          <span>ElevenLabs key <b id="voice-key-hint"></b>, saved <span id="voice-key-when"></span>.</span>
+          <button type="button" id="voice-key-replace" class="ghost small-btn">Replace</button>
+          <button type="button" id="voice-key-remove" class="ghost small-btn">Remove</button>
+        </div>
+        <form id="voice-key-form" class="inline-form" hidden>
+          <label>ElevenLabs API key
+            <input id="voice-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk_…" required maxlength="200">
+          </label>
+          <button type="submit">Save the key</button>
+          <button type="button" id="voice-key-cancel" class="ghost" hidden>Cancel</button>
+        </form>
+        <form id="voice-form">
+          <div class="row">
+            <label>Voice (ElevenLabs' free voices)
+              <select id="voice-id"></select>
+            </label>
+            <label>Model
+              <select id="voice-model"></select>
+            </label>
+          </div>
+          <p id="voice-desc" class="small muted"></p>
+          <p id="voice-nokey" class="warn-text" hidden>Calls still use espeak-ng's robotic voice: the voice chosen here is used only once an ElevenLabs API key is saved above.</p>
+          <label id="voice-sample-row">Try it with
+            <input id="voice-sample" maxlength="200" autocomplete="off">
+          </label>
+          <div class="actions start">
+            <button type="button" id="voice-preview" class="ghost">Play ElevenLabs' sample</button>
+            <button type="button" id="voice-try" class="ghost">Read my text (uses credits)</button>
+            <span class="spacer"></span>
+            <button type="submit">Use this voice</button>
+          </div>
+          <p id="voice-ok" class="ok-text"></p>
+        </form>
+        <p id="voice-error" class="error" role="alert"></p>
+      </section>
+
+      <div class="send-grid">
+        <form id="call-form" class="card">
+          <h2>Make a call</h2>
+          <p class="small muted">A WhatsApp voice call from your number. Calls count toward the gateway's call limits
+            (<span id="call-limits"></span>).</p>
+          <label>To
+            <input id="c-to" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="919876543210 or +91 98765 43210">
+          </label>
+          <fieldset class="modes">
+            <label class="check"><input type="radio" name="c-mode" value="live" checked> Talk, with this browser's microphone</label>
+            <label class="check"><input type="radio" name="c-mode" value="say"> Ring and read out a message</label>
+            <label class="check"><input type="radio" name="c-mode" value="ring"> Just ring</label>
+          </fieldset>
+          <label id="c-text-row" hidden>Message to read out (twice)
+            <textarea id="c-text" rows="3" maxlength="500"></textarea>
+            <span id="c-voice-note" class="small muted"></span>
+          </label>
+          <p class="small muted" id="c-live-hint">Use headphones: the browser can't always cancel the echo of the other side's voice.</p>
+          <div class="actions"><button type="submit" id="c-call">Call</button></div>
+          <p id="call-error" class="error" role="alert"></p>
+          <div id="live" class="live" hidden>
+            <div><div id="live-status" class="live-status">Calling…</div><div id="live-to" class="small muted"></div></div>
+            <span class="spacer"></span>
+            <button type="button" id="live-mute" class="ghost">Mute</button>
+            <button type="button" id="live-hangup" class="danger">Hang up</button>
+          </div>
+        </form>
+        <div>
+          <div class="bar"><h2>Recent calls</h2><span class="spacer"></span>
+            <button type="button" id="calls-refresh" class="ghost">Refresh</button></div>
+          <div class="table-wrap">
+            <table id="calls-table">
+              <thead><tr><th>Time</th><th>By</th><th>To</th><th>Result</th><th>What</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-logs" class="tab" hidden>
+      <div class="bar filters">
+        <select id="f-key" aria-label="Key"></select>
+        <select id="f-status" aria-label="Result">
+          <option value="">Any result</option>
+          <option value="sent">Sent</option>
+          <option value="failed">Failed</option>
+          <option value="rejected">Refused</option>
+          <option value="sending">Sending</option>
+          <option value="answered">Answered</option>
+          <option value="unanswered">Not answered</option>
+          <option value="calling">Calling</option>
+        </select>
+        <select id="f-kind" aria-label="Kind">
+          <option value="send">Messages</option>
+          <option value="call">Calls</option>
+          <option value="all">All requests</option>
+        </select>
+        <input id="f-q" type="search" placeholder="Number or address">
+        <button type="button" id="f-refresh" class="ghost">Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table id="logs-table">
+          <thead><tr>
+            <th>Time</th><th>Key</th><th>From</th><th>Recipient</th><th>Result</th><th>Message or call (digits hidden)</th><th class="num">Took</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="logs-empty" class="muted" hidden>Nothing here yet.</p>
+      <button type="button" id="logs-more" class="ghost" hidden>Load older</button>
+    </div>
+
+    <div id="tab-events" class="tab" hidden>
+      <div class="table-wrap">
+        <table id="events-table">
+          <thead><tr><th>Time</th><th>Event</th><th>Details</th><th>From</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="tab-docs" class="tab docs" hidden>
+      <h2>Sending a message</h2>
+      <p>Each app gets its own key from the <b>API keys</b> tab. Send it as a bearer token:</p>
+      <pre id="doc-send"></pre>
+      <p>The answer is <code>{"ok": true, "id": 123, "message_id": "3EB0…", "to": "919876543210@s.whatsapp.net"}</code>, or
+        <code>{"ok": false, "error": "…", "code": "…"}</code> with HTTP 400 (bad request), 401 (wrong key), 403 (key disabled,
+        or not allowed from that address or to that recipient), 429 (a limit is used up) or 502/503 (WhatsApp failed or isn't connected).</p>
+      <p><code>to</code> takes <code>919876543210</code>, <code>+91 98765 43210</code>, a 10-digit Indian number, or a chat ID
+        (<code>…@s.whatsapp.net</code>, <code>…@c.us</code>, a group's <code>…@g.us</code>).</p>
+      <h2>Checking the connection</h2>
+      <pre id="doc-status"></pre>
+      <h2>Calls</h2>
+      <p>A key can make calls only once <b>Can make calls</b> is on for it (off for every key unless turned on).
+        A call rings the number on WhatsApp, from the gateway's number; with a <code>text</code> it reads the text
+        out twice when answered, then hangs up, and without one it only rings.</p>
+      <pre id="doc-call"></pre>
+      <p><code>ring_seconds</code> (10 to 90, default 45) is how long it rings. The answer comes at once, with HTTP 202;
+        ask how it went with the <code>id</code>. <code>status</code> is <code>calling</code>, <code>answered</code>,
+        <code>unanswered</code> (declined, or no answer) or <code>failed</code>, and <code>detail</code> says more.
+        Refusals are like messages', plus 403 <code>calls_not_allowed</code>, and 503 <code>calls_unavailable</code>
+        when the calls device isn't linked. Calls go to one person, never a group.</p>
+      <h2>The original API</h2>
+      <p>Older apps keep working: <code>POST /api/sendText</code> with a <code>key</code> header and
+        <code>{"chatId": "919876543210@c.us", "text": "…"}</code>, and <code>GET /api/isConnected</code>. Any key works with both APIs.</p>
+      <h2>Keeping keys safe</h2>
+      <p>Keep a key in the app's server-side secrets, never in a browser or a mobile app. Restrict each key to the
+        addresses its app calls from, and to its recipients when they're fixed. Delete a key that leaks and make a new one.</p>
+    </div>
+  </section>
+</main>
+
+<dialog id="key-dialog">
+  <form id="key-form" method="dialog">
+    <h2 id="key-dialog-title">New API key</h2>
+    <label>Name
+      <input id="k-name" required maxlength="60" placeholder="The app that uses it, e.g. sattle-admin">
+    </label>
+    <label>Addresses it may be used from
+      <textarea id="k-ips" rows="2" placeholder="Empty: any address. Or one per line: 203.0.113.7 or 10.0.0.0/8"></textarea>
+    </label>
+    <label>Recipients it may message
+      <textarea id="k-recipients" rows="2" placeholder="Empty: anyone. Or one per line: 919876543210, or a group's …@g.us"></textarea>
+    </label>
+    <div class="row">
+      <label>Messages an hour
+        <input id="k-hourly" type="number" min="1" max="5000" value="60" required>
+      </label>
+      <label>To one recipient, an hour
+        <input id="k-per" type="number" min="1" max="1000" value="10" required>
+      </label>
+    </div>
+    <div class="row calls-row">
+      <label class="check"><input type="checkbox" id="k-calls"> Can make calls</label>
+      <label>Calls an hour
+        <input id="k-calls-hourly" type="number" min="1" max="100" value="5" required>
+      </label>
+    </div>
+    <label>Note
+      <input id="k-note" maxlength="200" placeholder="Optional: where it's used, who to ask">
+    </label>
+    <label class="check" id="k-enabled-row"><input type="checkbox" id="k-enabled" checked> Enabled</label>
+    <p id="key-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="ghost" id="key-cancel">Cancel</button>
+      <button type="submit" id="key-save">Create key</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="secret-dialog">
+  <h2>Copy the key now</h2>
+  <p>This is the only time it's shown: only a hash of it is stored. Put it in the app's server-side secrets.</p>
+  <code id="secret-value" class="secret"></code>
+  <div class="actions">
+    <button type="button" id="secret-copy">Copy</button>
+    <button type="button" id="secret-close" class="ghost">Done</button>
+  </div>
+</dialog>
+
+<dialog id="delete-dialog">
+  <form id="delete-form" method="dialog">
+    <h2>Delete key</h2>
+    <p>Apps using <strong id="delete-name"></strong> can't send any more, from now on. Its log stays.
+      Type the key's name to confirm.</p>
+    <input id="delete-confirm" autocomplete="off" aria-label="Key name">
+    <p id="delete-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="ghost" id="delete-cancel">Cancel</button>
+      <button type="submit" class="danger">Delete</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
