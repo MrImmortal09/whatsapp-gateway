@@ -3,6 +3,8 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"log"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -81,6 +83,12 @@ func openStore(path string) (*store, error) {
 	if _, err := db.Exec(schema + chatSchema + settingsSchema); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// The file holds the chats: the service's alone, whatever umask first made it.
+	for _, f := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(f, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("making %s private: %v", f, err)
+		}
 	}
 	if err := migrate(db); err != nil {
 		db.Close()
@@ -502,31 +510,35 @@ func (s *store) DeleteSession(hash []byte) error {
 	return err
 }
 
-type loginCode struct {
-	CodeHash  []byte
-	ExpiresAt int64
-	Attempts  int
-}
-
 func (s *store) CreateCode(challengeHash, codeHash []byte, expires int64, ip string) error {
 	_, err := s.db.Exec(`INSERT INTO admin_codes (challenge_hash, code_hash, expires_at, ip) VALUES (?, ?, ?, ?)`,
 		challengeHash, codeHash, expires, ip)
 	return err
 }
 
-func (s *store) GetCode(challengeHash []byte) (*loginCode, error) {
-	var c loginCode
-	err := s.db.QueryRow(`SELECT code_hash, expires_at, attempts FROM admin_codes WHERE challenge_hash = ?`, challengeHash).
-		Scan(&c.CodeHash, &c.ExpiresAt, &c.Attempts)
+// TryCode counts a guess at a sign-in code and returns the code's hash to compare it
+// with. Counting and checking that the code is still live (not expired, tries left) are
+// one statement, so guesses sent at once can't each see the same count and all get in.
+// live is false when there's no such code any more.
+func (s *store) TryCode(challengeHash []byte, now int64, maxTries int) (codeHash []byte, live bool, err error) {
+	err = s.db.QueryRow(`UPDATE admin_codes SET attempts = attempts + 1
+		WHERE challenge_hash = ? AND expires_at >= ? AND attempts < ? RETURNING code_hash`,
+		challengeHash, now, maxTries).Scan(&codeHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, false, nil
 	}
-	return &c, err
+	return codeHash, err == nil, err
 }
 
-func (s *store) BumpCode(challengeHash []byte) error {
-	_, err := s.db.Exec(`UPDATE admin_codes SET attempts = attempts + 1 WHERE challenge_hash = ?`, challengeHash)
-	return err
+// ClaimCode uses a code up. It reports whether this call was the one that did, so a
+// code signs in once even when the right guess arrives twice at the same moment.
+func (s *store) ClaimCode(challengeHash []byte) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM admin_codes WHERE challenge_hash = ?`, challengeHash)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 func (s *store) DeleteCode(challengeHash []byte) error {

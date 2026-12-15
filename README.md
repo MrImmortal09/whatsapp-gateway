@@ -261,9 +261,14 @@ sudo systemctl start whatsapp-gateway
 - The gateway listens only on a Unix socket that nginx can reach, and nginx passes on only the
   API, the docs and the admin page; everything else is 404.
 - Keys have 256 random bits and are stored as SHA-256 hashes. 20 wrong keys from an address in
-  15 minutes lock it out for 15 minutes.
+  15 minutes lock it out for 15 minutes, for wrong keys only: an app with a right key at the
+  same address keeps working. Requests without a valid key are logged at most 120 a minute.
 - Admin sign-in: a bcrypt password, then a one-time 6-digit code by WhatsApp (5 minutes, 5
-  tries). 5 failures lock the address out for 15 minutes, and nginx rate-limits both steps.
+  tries in all, counted before each is compared). 5 failures lock the address out for 15
+  minutes, and nginx rate-limits both steps. At most 5 codes are sent in 15 minutes and 30 in a
+  day, whoever asks, and at most two passwords are checked at once.
+- Lockouts and nginx's limits count an IPv6 caller by its /64, not by its address: one host
+  usually holds a whole /64.
   Sessions last 12 hours in an `HttpOnly`, `Secure`, `SameSite=Strict` `__Host-` cookie.
   Changing the password takes the current one, signs every other session out and sends a
   WhatsApp notice. Changes need a custom header and the gateway's own origin, and the page has
@@ -271,7 +276,10 @@ sudo systemctl start whatsapp-gateway
 - The log never stores a message: only its first 120 characters with every run of 3 or more
   digits hidden, so sign-in codes don't end up in it.
 - Chats' messages are readable only on the admin page and by keys with chat reading turned on,
-  limited to their recipients, and every read is logged.
+  limited to their recipients, and every read is logged. An edit or a deletion changes a kept
+  message only when it comes from that message's sender (or, for a deletion in a group, from
+  one of the group's admins), as in WhatsApp's own apps.
+- `gateway.db` and everything else the gateway writes is readable by its own user only.
 - Calls are off for every key unless turned on. The calls service listens only on a socket the
   gateway can reach. The admin page's call audio needs the admin session and a call that page
   started.

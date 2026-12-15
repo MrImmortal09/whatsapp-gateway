@@ -65,6 +65,7 @@ type whatsApp struct {
 	groups      []groupSummary
 	groupsAt    time.Time
 	namedGroups sync.Map // group ID → true, once its name is known or being looked up
+	groupAdmins sync.Map // group ID → its members as last asked, for deletions by admins (deleteIfAdmin)
 }
 
 func newWhatsApp(ctx context.Context, path string, rec *store) (*whatsApp, error) {

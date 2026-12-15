@@ -4,8 +4,18 @@
 #    cover a name two levels deep, so it can't go behind Cloudflare.
 # Both serve the same thing, from /etc/nginx/snippets/whatsapp-gateway.conf.
 # The gateway listens on a Unix socket only nginx can reach (www-data is in group wa-gateway).
-limit_req_zone $binary_remote_addr zone=wa_gateway_api:10m rate=10r/s;
-limit_req_zone $binary_remote_addr zone=wa_gateway_login:1m rate=10r/m;
+#
+# What the limits count a caller by: an IPv4 address, or the /64 of an IPv6 one (its first 8
+# bytes). One IPv6 host usually holds a whole /64, so counted by address it would get a fresh
+# allowance with every address it picks. (?s): the bytes may include a newline. The zones were
+# named wa_gateway_api and wa_gateway_login while they counted by address; nginx refuses to
+# reload a zone under another key, hence the new names.
+map $binary_remote_addr $wa_gateway_client {
+    "~(?s)^(?<wa_gateway_net>.{8}).{8}$" $wa_gateway_net;
+    default                               $binary_remote_addr;
+}
+limit_req_zone $wa_gateway_client zone=wa_gateway_api_net:10m rate=10r/s;
+limit_req_zone $wa_gateway_client zone=wa_gateway_login_net:1m rate=10r/m;
 
 upstream wa_gateway {
     server unix:/run/whatsapp-gateway/gateway.sock;

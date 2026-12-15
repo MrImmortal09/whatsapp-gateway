@@ -195,7 +195,8 @@ const (
 type chatEntry struct {
 	action   recordAction
 	msg      chatMessage
-	target   string // the message an edit or a deletion is about
+	target   string   // the message an edit or a deletion is about
+	by       []string // who an edit or a deletion comes from, in every form known (number, hidden ID); none when it's from me
 	chatName string
 	isGroup  bool
 	waChat   string
@@ -234,6 +235,11 @@ func entryFromEvent(ctx context.Context, evt *events.Message, me types.JID, who 
 	} else {
 		sender := who.phoneFor(ctx, info.Sender, info.SenderAlt)
 		m.Sender = sender.String()
+		for _, j := range []types.JID{sender, info.Sender.ToNonAD(), info.SenderAlt.ToNonAD()} {
+			if id := j.String(); !j.IsEmpty() && !contains(e.by, id) {
+				e.by = append(e.by, id)
+			}
+		}
 		m.SenderName = who.nameFor(ctx, sender, info.Sender.ToNonAD())
 		if m.SenderName == "" {
 			m.SenderName = info.PushName
@@ -269,21 +275,55 @@ func entryFromEvent(ctx context.Context, evt *events.Message, me types.JID, who 
 	return e
 }
 
+// author is who an edit or a deletion of e comes from.
+func (e chatEntry) author() author {
+	return author{fromMe: e.msg.FromMe, ids: e.by, inGroup: e.isGroup}
+}
+
+// errNotAuthor: a deletion in a group, of a message someone else sent. Only a group
+// admin may do that, which the caller has to ask WhatsApp about.
+var errNotAuthor = errors.New("the deletion isn't from the message's sender")
+
 // saveEntry stores what entryFromEvent worked out. It reports a new message.
+//
+// An edit or a deletion only counts from whoever sent the message: WhatsApp's own apps
+// check that, and without it anyone in a group could rewrite or blank what the gateway
+// keeps of the others' messages (and of the gateway's own), which apps then read as theirs.
 func saveEntry(st *store, e chatEntry) (bool, error) {
 	switch e.action {
 	case recordNew:
 		return st.SaveChatMessage(&e.msg, e.chatName, e.isGroup, e.waChat)
 	case recordEdit:
-		if err := st.EditChatMessage(e.msg.Chat, e.target, e.msg.Kind, e.msg.Text, e.msg.Media); err != nil && !errors.Is(err, errNotFound) {
+		if err := st.EditChatMessage(e.msg.Chat, e.target, e.msg.Kind, e.msg.Text, e.msg.Media, e.author()); err != nil && !errors.Is(err, errNotFound) {
 			return false, err
 		}
 	case recordDelete:
-		if err := st.DeleteChatMessage(e.msg.Chat, e.target); err != nil && !errors.Is(err, errNotFound) {
-			return false, err
+		err := st.DeleteChatMessage(e.msg.Chat, e.target, e.author())
+		if errors.Is(err, errNotFound) {
+			if e.isGroup && st.HasChatMessage(e.msg.Chat, e.target) {
+				return false, errNotAuthor
+			}
+			return false, nil
 		}
+		return false, err
 	}
 	return false, nil
+}
+
+// isGroupAdmin reports whether any of ids (numbers or hidden IDs, as chat IDs) is an
+// admin of the group.
+func isGroupAdmin(gi *types.GroupInfo, ids []string) bool {
+	for _, p := range gi.Participants {
+		if !p.IsAdmin && !p.IsSuperAdmin {
+			continue
+		}
+		for _, j := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
+			if !j.IsEmpty() && contains(ids, j.ToNonAD().String()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- the real client's side ----
@@ -344,9 +384,53 @@ func (w *whatsApp) record(evt *events.Message, chatName string) {
 	if chatName != "" {
 		e.chatName = chatName
 	}
-	if _, err := saveEntry(w.rec, e); err != nil {
+	if _, err := saveEntry(w.rec, e); errors.Is(err, errNotAuthor) {
+		w.deleteIfAdmin(e)
+	} else if err != nil {
 		log.Printf("storing a chat message: %v", err)
 	}
+}
+
+// deleteIfAdmin handles a deletion, in a group, of a message someone else sent: it
+// stands only if whoever sent it is an admin of the group, which is asked of WhatsApp in
+// the background (at most once a minute a group).
+func (w *whatsApp) deleteIfAdmin(e chatEntry) {
+	ids := e.by
+	if e.msg.FromMe {
+		ids = nil
+		for _, j := range []types.JID{w.me(), w.client.Store.LID.ToNonAD()} {
+			if !j.IsEmpty() {
+				ids = append(ids, j.String())
+			}
+		}
+	}
+	chat, err := types.ParseJID(e.msg.Chat)
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	go func() {
+		type cached struct {
+			info *types.GroupInfo
+			at   time.Time
+		}
+		var info *types.GroupInfo
+		if c, ok := w.groupAdmins.Load(e.msg.Chat); ok && time.Since(c.(cached).at) < time.Minute {
+			info = c.(cached).info
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if info, err = w.client.GetGroupInfo(ctx, chat); err != nil {
+				return // not known to be an admin: the message stays
+			}
+			w.groupAdmins.Store(e.msg.Chat, cached{info, time.Now()})
+		}
+		if !isGroupAdmin(info, ids) {
+			return
+		}
+		if err := w.rec.DeleteChatMessageAsAdmin(e.msg.Chat, e.target); err != nil && !errors.Is(err, errNotFound) {
+			log.Printf("storing an admin's deletion: %v", err)
+		}
+	}()
 }
 
 // learnGroupName looks a group's name up once, in the background, the first time a
@@ -400,7 +484,7 @@ func (w *whatsApp) onHistorySync(h *events.HistorySync) {
 			if name != "" {
 				e.chatName = name
 			}
-			if isNew, err := saveEntry(w.rec, e); err != nil {
+			if isNew, err := saveEntry(w.rec, e); err != nil && !errors.Is(err, errNotAuthor) {
 				log.Printf("storing a message from the phone's history: %v", err)
 			} else if isNew {
 				stored++

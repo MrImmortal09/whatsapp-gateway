@@ -60,7 +60,8 @@ X-API-Key: wag_…
 
 (The original API's `key: wag_…` header works too.) No key, or a wrong one, gets `401 unauthorized`.
 20 requests with a wrong key from one address within 15 minutes lock that address out for 15
-minutes (`429 locked_out`), even with a right key.
+minutes (`429 locked_out`). Only wrong keys are locked out: a request with a right key from the
+same address still works. An IPv6 address is counted with the rest of its /64.
 
 ## Recipients and chat IDs
 
@@ -338,7 +339,7 @@ a plain `404` or `405`):
 | 404 | `not_found` | No such call for this key; no such group, or the number isn't in it | |
 | 429 | `rate_limited` | An hourly limit is used up (the message says which) | Wait; it's a rolling hour |
 | 429 | `too_many_calls` | 2 calls are already in progress | Retry in a minute |
-| 429 | `locked_out` | Too many wrong keys from this address | Wait 15 minutes |
+| 429 | `locked_out` | Too many wrong keys from this address | Send the right key, or wait 15 minutes |
 | 500 | `internal` | The gateway failed | Retry later |
 | 502 | `send_failed` | WhatsApp refused or failed the message | See below |
 | 502 | `whatsapp_failed` | WhatsApp failed a group or chat lookup | Retry later |

@@ -272,12 +272,16 @@ func TestWrongKeysLockOutAnAddress(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		call(t, nil, "GET", url, bearer("wag_guess"), nil)
 	}
-	if code, out := call(t, nil, "GET", url, bearer(good), nil); code != 429 || out["code"] != "locked_out" {
+	if code, out := call(t, nil, "GET", url, bearer("wag_guess"), nil); code != 429 || out["code"] != "locked_out" {
 		t.Fatalf("after 20 wrong keys: %d %v", code, out)
 	}
-	h := bearer(good)
+	// Only wrong keys are locked out: an app with a good key at the same address goes on working.
+	if code, out := call(t, nil, "GET", url, bearer(good), nil); code != 200 {
+		t.Fatalf("a good key from a locked-out address: %d %v", code, out)
+	}
+	h := bearer("wag_guess")
 	h["X-Real-IP"] = "203.0.113.9" // another address isn't affected
-	if code, _ := call(t, nil, "GET", url, h, nil); code != 200 {
+	if code, _ := call(t, nil, "GET", url, h, nil); code != 401 {
 		t.Fatalf("other address: %d", code)
 	}
 }

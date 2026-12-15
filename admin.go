@@ -25,6 +25,11 @@ const (
 	sessionTTL = 12 * time.Hour
 	codeTTL    = 5 * time.Minute
 	codeTries  = 5
+	// Sign-in codes the gateway sends, whoever asks and from wherever: someone who has
+	// the password but not the phone mustn't be able to flood the admin's WhatsApp, use
+	// up the number's hourly messages, or keep drawing new codes to guess at.
+	maxCodesQuarterHour = 5
+	maxCodesDaily       = 30
 )
 
 func (g *gateway) cookieName() string {
@@ -210,14 +215,68 @@ func (g *gateway) adminSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// passwordMatches checks a password against the admin's hash, two at a time at most:
+// bcrypt takes a good part of a second of a CPU on purpose, and anyone can ask. busy is
+// true when no turn came up within a few seconds.
+func (g *gateway) passwordMatches(r *http.Request, hash, password string) (ok, busy bool) {
+	if len(password) > 72 { // more than bcrypt reads: never a password set here
+		return false, false
+	}
+	t := time.NewTimer(3 * time.Second)
+	defer t.Stop()
+	select {
+	case g.pwChecks <- struct{}{}:
+	case <-t.C:
+		return false, true
+	case <-r.Context().Done():
+		return false, true
+	}
+	defer func() { <-g.pwChecks }()
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil, false
+}
+
+func busyAnswer(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The server is busy checking other sign-ins; try again in a moment"})
+}
+
+// failEvent records a failed sign-in in the admin activity, while there's room: anyone
+// can fail to sign in, from any number of addresses, and each mustn't cost a row for good.
+func (g *gateway) failEvent(ip, event, detail string) {
+	ok, dropped := g.failEvents.take()
+	if dropped > 0 {
+		g.st.AddEvent("gateway", "failed sign-ins not recorded", fmt.Sprintf("%d more than the activity takes in a minute", dropped))
+	}
+	if ok {
+		g.st.AddEvent(ip, event, detail)
+	}
+}
+
+// takeCode uses one of the sign-in codes the gateway may send, or says how long until
+// there is one.
+func (g *gateway) takeCode() (ok bool, wait time.Duration) {
+	g.codeMu.Lock()
+	defer g.codeMu.Unlock()
+	if w := g.codesDaily.wait(); w > 0 {
+		return false, w
+	}
+	if w := g.codes.wait(); w > 0 {
+		return false, w
+	}
+	g.codes.take()
+	g.codesDaily.take()
+	return true, 0
+}
+
 func (g *gateway) adminLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
+	from := limitKey(ip)
 	hash := g.passwordHash()
 	if hash == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Admin sign-in isn't set up on the server: run whatsapp-gateway password there"})
 		return
 	}
-	if g.adminFails.locked(ip) {
+	if g.adminFails.locked(from) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many failed attempts; try again in 15 minutes"})
 		return
 	}
@@ -228,9 +287,14 @@ func (g *gateway) adminLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the password"})
 		return
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
-		locked := g.adminFails.fail(ip)
-		g.st.AddEvent(ip, "sign-in failed", "wrong password")
+	right, busy := g.passwordMatches(r, hash, req.Password)
+	if busy {
+		busyAnswer(w)
+		return
+	}
+	if !right {
+		locked := g.adminFails.fail(from)
+		g.failEvent(ip, "sign-in failed", "wrong password")
 		if locked {
 			g.st.AddEvent(ip, "address locked out", "5 failed sign-ins in 15 minutes")
 		}
@@ -238,7 +302,16 @@ func (g *gateway) adminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The password is right: send a one-time code to the admin's WhatsApp.
+	// The password is right: send a one-time code to the admin's WhatsApp, unless too
+	// many were sent lately.
+	if ok, wait := g.takeCode(); !ok {
+		mins := int(wait.Minutes()) + 1
+		g.failEvent(ip, "sign-in refused", fmt.Sprintf("too many sign-in codes were sent lately; the next in %d minutes", mins))
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf(
+			"Too many sign-in codes were sent lately; try again in %d minutes. If that wasn't you, change the admin password on the server: sudo wa-gateway password", mins)})
+		return
+	}
 	code, challenge := randomDigits(6), randomToken()
 	if err := g.st.CreateCode(hashKey(challenge), hashKey(challenge+":"+code), nowMs()+codeTTL.Milliseconds(), ip); err != nil {
 		log.Printf("saving a sign-in code: %v", err)
@@ -287,7 +360,8 @@ func (g *gateway) deliverCode(code, ip string) (via, hint string) {
 
 func (g *gateway) adminVerify(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if g.adminFails.locked(ip) {
+	from := limitKey(ip)
+	if g.adminFails.locked(from) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many failed attempts; try again in 15 minutes"})
 		return
 	}
@@ -300,28 +374,29 @@ func (g *gateway) adminVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch := hashKey(req.Challenge)
-	c, err := g.st.GetCode(ch)
+	// The guess is counted before it's compared, in one statement: see TryCode.
+	codeHash, live, err := g.st.TryCode(ch, nowMs(), codeTries)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Internal error"})
 		return
 	}
-	if c == nil || c.ExpiresAt < nowMs() || c.Attempts >= codeTries {
-		if c != nil {
-			_ = g.st.DeleteCode(ch)
-		}
+	if !live {
+		_ = g.st.DeleteCode(ch)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "That code has expired. Sign in again."})
 		return
 	}
 	given := hashKey(req.Challenge + ":" + strings.TrimSpace(req.Code))
-	if subtle.ConstantTimeCompare(given, c.CodeHash) != 1 {
-		_ = g.st.BumpCode(ch)
-		g.adminFails.fail(ip)
-		g.st.AddEvent(ip, "sign-in failed", "wrong code")
+	if subtle.ConstantTimeCompare(given, codeHash) != 1 {
+		g.adminFails.fail(from)
+		g.failEvent(ip, "sign-in failed", "wrong code")
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Wrong code"})
 		return
 	}
-	_ = g.st.DeleteCode(ch)
-	g.adminFails.reset(ip)
+	if claimed, err := g.st.ClaimCode(ch); err != nil || !claimed {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "That code has expired. Sign in again."})
+		return
+	}
+	g.adminFails.reset(from)
 	token := randomToken()
 	now := nowMs()
 	ua := r.UserAgent()
