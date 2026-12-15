@@ -28,7 +28,8 @@ func TestAdminChangePassword(t *testing.T) {
 		map[string]string{"current": testPassword, "new": newPassword}); code != 401 {
 		t.Fatalf("change without signing in: %d", code)
 	}
-	other, admin := signIn(t, g, fake, srv) // a second browser, signed out by the change
+	g.codes = newBudget(100, 15*time.Minute) // this test signs in more often than the gateway sends codes
+	other, admin := signIn(t, g, fake, srv)  // a second browser, signed out by the change
 	c, _ := signIn(t, g, fake, srv)
 
 	for _, tc := range []struct {

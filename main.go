@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-const version = "1.3.0"
+const version = "1.3.1"
 
 const usage = `whatsapp-gateway: send WhatsApp messages for other apps, one API key per app.
 
@@ -102,6 +102,10 @@ func loadConfig() config {
 
 func main() {
 	log.SetFlags(0) // journald adds the time
+	// Everything this writes (gateway.db with the chats, the session, the admin code's
+	// file) is the service's alone, also when a command is run by hand through sudo,
+	// whose umask would leave new files readable by everyone.
+	syscall.Umask(0o077)
 	cmd, args := "serve", os.Args[1:]
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]

@@ -152,10 +152,37 @@ func (s *store) SetChatName(jid, name string, isGroup bool) error {
 	return err
 }
 
-// EditChatMessage puts an edit's new text in place of the old.
-func (s *store) EditChatMessage(chat, msgID, kind, text, media string) error {
-	res, err := s.db.Exec(`UPDATE chat_messages SET kind = ?, text = ?, media = ?, edited = 1 WHERE chat = ? AND msg_id = ?`,
-		kind, text, media, chat, msgID)
+// author is who an edit or a deletion comes from.
+type author struct {
+	fromMe  bool     // the gateway's own account (this device or another of its devices)
+	ids     []string // otherwise, the sender in every form known: its number and its hidden ID
+	inGroup bool
+}
+
+// own is the condition that a message is the author's own. In a chat with one person
+// whatever isn't from me is from them; in a group the sender has to match.
+func (a author) own() (string, []any) {
+	switch {
+	case a.fromMe:
+		return ` AND from_me = 1`, nil
+	case !a.inGroup:
+		return ` AND from_me = 0`, nil
+	case len(a.ids) == 0:
+		return ` AND 0`, nil
+	}
+	args := make([]any, len(a.ids))
+	for i, id := range a.ids {
+		args[i] = id
+	}
+	return ` AND from_me = 0 AND sender IN (?` + strings.Repeat(`, ?`, len(a.ids)-1) + `)`, args
+}
+
+// EditChatMessage puts an edit's new text in place of the old, if the edit comes from
+// the message's own sender.
+func (s *store) EditChatMessage(chat, msgID, kind, text, media string, by author) error {
+	own, args := by.own()
+	res, err := s.db.Exec(`UPDATE chat_messages SET kind = ?, text = ?, media = ?, edited = 1 WHERE chat = ? AND msg_id = ?`+own,
+		append([]any{kind, text, media, chat, msgID}, args...)...)
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
@@ -163,13 +190,32 @@ func (s *store) EditChatMessage(chat, msgID, kind, text, media string) error {
 }
 
 // DeleteChatMessage forgets the content of a message its sender deleted for everyone.
-func (s *store) DeleteChatMessage(chat, msgID string) error {
+func (s *store) DeleteChatMessage(chat, msgID string, by author) error {
+	own, args := by.own()
+	res, err := s.db.Exec(`UPDATE chat_messages SET text = '', media = '', quote = '', deleted = 1 WHERE chat = ? AND msg_id = ?`+own,
+		append([]any{chat, msgID}, args...)...)
+	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	return s.refreshChatLast(chat)
+}
+
+// DeleteChatMessageAsAdmin forgets the content of a message a group's admin deleted for
+// everyone. The caller has checked that it was an admin.
+func (s *store) DeleteChatMessageAsAdmin(chat, msgID string) error {
 	res, err := s.db.Exec(`UPDATE chat_messages SET text = '', media = '', quote = '', deleted = 1 WHERE chat = ? AND msg_id = ?`,
 		chat, msgID)
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
 	return s.refreshChatLast(chat)
+}
+
+// HasChatMessage reports whether a message is kept.
+func (s *store) HasChatMessage(chat, msgID string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE chat = ? AND msg_id = ?`, chat, msgID).Scan(&n)
+	return err == nil && n > 0
 }
 
 func (s *store) refreshChatLast(chat string) error {

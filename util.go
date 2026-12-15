@@ -87,6 +87,25 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// limitKey is what an address's failures are counted under: the address itself for IPv4,
+// and its /64 for IPv6. One IPv6 host usually holds a whole /64, so counting each address
+// on its own would give it fresh tries with every address it picks.
+func limitKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap()
+	if a.Is4() {
+		return a.String()
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return a.String()
+	}
+	return p.String()
+}
+
 func randomBytes(n int) []byte {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
@@ -297,4 +316,60 @@ func (l *lockout) prune() {
 			delete(l.m, k)
 		}
 	}
+}
+
+// budget allows at most max of something in any window, counted for the whole gateway
+// (not per address): what callers without a key or a session can make the gateway write
+// or send must stay bounded however many addresses they come from.
+type budget struct {
+	mu      sync.Mutex
+	max     int
+	window  time.Duration
+	times   []time.Time // when each one allowed in the window happened, oldest first
+	refused int         // refused since the last one allowed
+}
+
+func newBudget(max int, window time.Duration) *budget {
+	return &budget{max: max, window: window}
+}
+
+// take uses one place if there is one. dropped is how many were refused since the last
+// one allowed, so the caller can say so once instead of once each.
+func (b *budget) take() (ok bool, dropped int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	i := 0
+	for i < len(b.times) && now.Sub(b.times[i]) >= b.window {
+		i++
+	}
+	b.times = b.times[i:]
+	if len(b.times) >= b.max {
+		b.refused++
+		return false, 0
+	}
+	b.times = append(b.times, now)
+	dropped, b.refused = b.refused, 0
+	return true, dropped
+}
+
+// wait is how long until take would allow one again (0: it would now).
+func (b *budget) wait() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	live := 0
+	var oldest time.Time
+	for _, t := range b.times {
+		if now.Sub(t) < b.window {
+			if live == 0 {
+				oldest = t
+			}
+			live++
+		}
+	}
+	if live < b.max {
+		return 0
+	}
+	return b.window - now.Sub(oldest)
 }

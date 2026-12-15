@@ -17,8 +17,14 @@ type gateway struct {
 	st          *store
 	wa          Sender
 	started     int64
-	keyFails    *lockout // wrong API keys, per address
-	adminFails  *lockout // wrong admin passwords and codes, per address
+	keyFails    *lockout // wrong API keys, per address (limitKey)
+	adminFails  *lockout // wrong admin passwords and codes, per address (limitKey)
+	anonLogs    *budget  // log rows for requests with no key or an unknown one, from any address
+	failEvents  *budget  // admin-activity rows for failed sign-ins, from any address
+	codes       *budget  // admin sign-in codes sent in a quarter of an hour
+	codesDaily  *budget  // and in a day
+	codeMu      sync.Mutex
+	pwChecks    chan struct{} // password checks running at once (bcrypt is slow on purpose)
 	sendMu      sync.Mutex
 	calls       *callsClient // whatsapp-calls
 	callMu      sync.Mutex
@@ -31,6 +37,11 @@ func newGateway(cfg config, st *store, wa Sender) *gateway {
 		cfg: cfg, st: st, wa: wa, started: nowMs(), calls: newCallsClient(cfg.CallsSocket),
 		keyFails:   newLockout(20, 15*time.Minute, 15*time.Minute),
 		adminFails: newLockout(5, 15*time.Minute, 15*time.Minute),
+		anonLogs:   newBudget(120, time.Minute),
+		failEvents: newBudget(60, time.Minute),
+		codes:      newBudget(maxCodesQuarterHour, 15*time.Minute),
+		codesDaily: newBudget(maxCodesDaily, 24*time.Hour),
+		pwChecks:   make(chan struct{}, 2),
 	}
 }
 
@@ -90,7 +101,9 @@ func (g *gateway) writeError(w http.ResponseWriter, e apiError, legacy bool) {
 	writeJSON(w, e.status, map[string]any{"ok": false, "error": e.msg, "code": e.code})
 }
 
-// reject logs a refused or failed request and answers it.
+// reject logs a refused or failed request and answers it. A request with no key or an
+// unknown one is logged only while there's room (anonLogs): anyone can send those, from
+// any number of addresses, and each mustn't cost a row for good.
 func (g *gateway) reject(w http.ResponseWriter, entry *logEntry, start time.Time, e apiError, legacy bool) {
 	entry.Status = "rejected"
 	if e.status >= 500 {
@@ -98,6 +111,16 @@ func (g *gateway) reject(w http.ResponseWriter, entry *logEntry, start time.Time
 	}
 	entry.HTTPStatus, entry.Error = e.status, e.msg
 	entry.DurationMs = time.Since(start).Milliseconds()
+	if entry.KeyID == "" {
+		ok, dropped := g.anonLogs.take()
+		if dropped > 0 {
+			g.st.AddEvent("gateway", "requests without a valid key not logged", fmt.Sprintf("%d more than the log takes in a minute", dropped))
+		}
+		if !ok {
+			g.writeError(w, e, legacy)
+			return
+		}
+	}
 	if _, err := g.st.InsertLog(entry); err != nil {
 		log.Printf("writing the log: %v", err)
 	}
@@ -116,14 +139,13 @@ func presentedKey(r *http.Request) string {
 
 // authenticate finds the request's key. When it returns false it has already
 // answered the request.
+//
+// An address that sent too many wrong keys is locked out, but only for wrong keys: a
+// request with a good key still goes through. Apps often share an address (one machine,
+// one NAT, this server itself), and one of them retrying a stale key mustn't stop the rest.
 func (g *gateway) authenticate(w http.ResponseWriter, r *http.Request, entry *logEntry, start time.Time, legacy bool) (*apiKey, bool) {
 	ip := entry.IP
-	if g.keyFails.locked(ip) {
-		// Not logged: a locked-out address could otherwise fill the log.
-		g.writeError(w, apiError{http.StatusTooManyRequests, "locked_out",
-			"Too many requests with a wrong key from this address; try again in 15 minutes"}, legacy)
-		return nil, false
-	}
+	from := limitKey(ip)
 	secret := presentedKey(r)
 	var key *apiKey
 	if secret != "" {
@@ -136,12 +158,18 @@ func (g *gateway) authenticate(w http.ResponseWriter, r *http.Request, entry *lo
 		key = k
 	}
 	if key == nil {
+		if g.keyFails.locked(from) {
+			// Not logged: a locked-out address could otherwise fill the log.
+			g.writeError(w, apiError{http.StatusTooManyRequests, "locked_out",
+				"Too many requests with a wrong key from this address; try again in 15 minutes"}, legacy)
+			return nil, false
+		}
 		msg := "Unauthorized: no API key"
 		if secret != "" {
 			msg = "Unauthorized: unknown API key"
 		}
-		if g.keyFails.fail(ip) {
-			log.Printf("locked out %s for 15 minutes after repeated wrong keys", ip)
+		if g.keyFails.fail(from) {
+			log.Printf("locked out %s for 15 minutes after repeated wrong keys", from)
 			g.st.AddEvent(ip, "address locked out", "20 requests with a wrong API key in 15 minutes")
 		}
 		g.reject(w, entry, start, apiError{http.StatusUnauthorized, "unauthorized", msg}, legacy)

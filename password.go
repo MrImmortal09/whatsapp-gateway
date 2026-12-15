@@ -106,7 +106,8 @@ func hashNewPassword(pw string) (string, error) {
 // and tells the admin's WhatsApp.
 func (g *gateway) adminChangePassword(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if g.adminFails.locked(ip) {
+	from := limitKey(ip)
+	if g.adminFails.locked(from) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many failed attempts; try again in 15 minutes"})
 		return
 	}
@@ -119,8 +120,16 @@ func (g *gateway) adminChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := g.passwordHash()
-	if current == "" || bcrypt.CompareHashAndPassword([]byte(current), []byte(req.Current)) != nil {
-		locked := g.adminFails.fail(ip)
+	right, busy := false, false
+	if current != "" {
+		right, busy = g.passwordMatches(r, current, req.Current)
+	}
+	if busy {
+		busyAnswer(w)
+		return
+	}
+	if !right {
+		locked := g.adminFails.fail(from)
 		g.st.AddEvent(ip, "password change refused", "wrong current password")
 		if locked {
 			g.st.AddEvent(ip, "address locked out", "5 failed attempts in 15 minutes")
